@@ -15,7 +15,7 @@
 #include <NimBLEDevice.h>
 #include <NimBLEHIDDevice.h>
 
-static const char *VERSION = "0.3";
+static const char *VERSION = "0.3.1";
 static const uint32_t BAUD = 115200;
 static const uint8_t REPORT_MOUSE = 1;
 static const uint8_t REPORT_KEYBOARD = 2;
@@ -226,10 +226,10 @@ void setup() {
   NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
   adv->setAppearance(0x03C2);  // souris
   adv->addServiceUUID(hid->getHidService()->getUUID());
-  // Le nom doit d'abord aller dans la réponse de scan : l'annonce fait déjà 25 octets (drapeaux,
-  // apparence, UUID HID 128 bits), donc « Glisse » n'y tient pas et serait perdu. Sans nom dans la
-  // réponse de scan, un appareil jamais appairé (un iPad) ne le voit pas.
-  adv->enableScanResponse(true);
+  // Le nom doit être dans l'annonce elle-même, pas seulement dans la réponse de scan : un appareil
+  // jamais appairé (un iPad) peut se contenter d'écouter les annonces et ne jamais demander de
+  // réponse de scan ; il ne liste alors qu'un appareil sans nom. L'annonce a la place : drapeaux (3)
+  // + apparence (4) + UUID HID 16 bits (4) + nom (8) = 19 octets sur 31. Pas besoin de réponse de scan.
   adv->setName("Glisse");
   adv->start();
 }
