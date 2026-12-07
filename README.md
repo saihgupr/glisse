@@ -63,7 +63,7 @@ make upload                 # BOARD=classic by default; BOARD=s3 or BOARD=c3 for
 ```
 
 The port is detected (`/dev/cu.usbserial*`, `usbmodem*`…); pass `PORT=/dev/cu.xxx` if you have several.
-`make monitor` opens the serial monitor: type `?` to get `glisse 0.3.1 paired 0 connected 0 interval 15`.
+`make monitor` opens the serial monitor: type `?` to get `glisse 0.3.1 paired 0 connected 0 interval 15 bonds 0 addr aa:bb:cc:dd:ee:ff`.
 
 > On an Apple Silicon Mac without Rosetta, the `ctags` tool Arduino ships is x86-only. `brew install ctags`, then
 > replace `~/Library/Arduino15/packages/builtin/tools/ctags/5.8-arduino11/ctags` with a symlink to

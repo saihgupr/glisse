@@ -37,6 +37,8 @@ final class Controller {
     private(set) var hotKey = Preferences.shared.hotKey
     /// Suspendu pendant qu'on enregistre un nouveau raccourci dans les Réglages.
     var hotKeyEnabled = true
+    /// Le tap tourne-t-il ? Sinon macOS refuse l'Accessibilité, ou le tap n'a pas pu se créer.
+    var isListening: Bool { tap.isRunning }
 
     init() {
         serial = SerialPort(preferredPath: { Preferences.shared.portPath })

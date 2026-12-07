@@ -61,6 +61,10 @@ final class SerialPort {
         tty.c_cflag |= tcflag_t(CLOCAL | CREAD)
         tty.c_cflag &= ~tcflag_t(CRTSCTS)
         guard tcsetattr(handle, TCSANOW, &tty) == 0 else { Darwin.close(handle); return false }
+        // Le port USB natif d'un ESP32-S3/C3 n'émet rien tant que l'hôte ne tient pas DTR : sans ça le
+        // dongle répondait au moniteur série mais restait muet pour l'app, qui le croyait non relié
+        // (surtout après un redémarrage du Mac, où le port est réouvert de zéro).
+        Self.holdDTR(handle)
         // Les cartes ESP32 redémarrent quand DTR bascule à l'ouverture : laisser le temps au dongle.
         fd = handle
         self.path = path
@@ -75,6 +79,14 @@ final class SerialPort {
         return true
     }
 
+    /// DTR haut, RTS bas : l'état « ligne ouverte » qu'attend le port USB natif d'un ESP32-S3/C3.
+    private static func holdDTR(_ handle: Int32) {
+        var dtr = TIOCM_DTR
+        _ = ioctl(handle, TIOCMBIS, &dtr)
+        var rts = TIOCM_RTS
+        _ = ioctl(handle, TIOCMBIC, &rts)
+    }
+
     /// Redémarre la carte sans fermer le port : la séquence d'esptool sur les lignes de contrôle (DTR relâché,
     /// RTS tenu 100 ms) tire la broche EN de l'ESP32. Le dongle revient en annonce, liens Bluetooth gardés.
     func resetBoard() {
@@ -84,6 +96,8 @@ final class SerialPort {
         _ = ioctl(fd, TIOCMBIS, &rts)
         usleep(100_000)
         _ = ioctl(fd, TIOCMBIC, &rts)
+        // La séquence a baissé DTR : on le remonte, sinon le dongle se tait sur le série.
+        Self.holdDTR(fd)
         buffer.removeAll()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.write(Wire.status) }
     }

@@ -15,27 +15,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.refresh() }
     }
 
+    /// Le tap ne tourne pas : c'est l'Accessibilité qui manque (ou qui n'a pas été prise en compte).
+    private var needsAccessibility: Bool { !EventTap.isTrusted || !controller.isListening }
+
     private func refresh() {
-        let device = Preferences.shared.device.name
-        let symbol: String
+        let device = Preferences.shared.device
+        // L'iPad a moins de variantes que l'iPhone dans SF Symbols : on essaie plusieurs noms, du plus
+        // précis au plus simple, et le premier qui existe sur ce macOS est affiché.
+        let symbols: [String]
         let hint: String
-        if !EventTap.isTrusted {
-            symbol = "hand.raised.slash"; hint = NSLocalizedString("Glisse : autorise l'Accessibilité dans Réglages Système", comment: "")
+        if needsAccessibility {
+            symbols = ["hand.raised.slash"]
+            hint = NSLocalizedString("Glisse : autorise l'Accessibilité dans Réglages Système", comment: "")
         } else if !controller.serial.isOpen {
-            symbol = "iphone.slash"; hint = NSLocalizedString("Glisse : dongle absent", comment: "")
+            symbols = device == .iPad ? ["ipad.gen2.slash", "ipad.slash"] : ["iphone.slash"]
+            hint = NSLocalizedString("Glisse : dongle absent", comment: "")
         } else if !controller.canCross {
-            symbol = "iphone.badge.exclamationmark"; hint = String(format: NSLocalizedString("Glisse : %1$@ non relié", comment: ""), device)
+            symbols = device == .iPad ? ["ipad.badge.exclamationmark", "ipad.gen2.badge.exclamationmark"] : ["iphone.badge.exclamationmark"]
+            hint = String(format: NSLocalizedString("Glisse : %1$@ non relié", comment: ""), device.name)
         } else if controller.side == .phone {
-            symbol = "iphone.gen3.radiowaves.left.and.right"; hint = String(format: NSLocalizedString("Glisse : la souris est sur l'%1$@", comment: ""), device)
+            symbols = device == .iPad
+                ? ["ipad.gen2.radiowaves.left.and.right", "ipad.radiowaves.left.and.right", "ipad.and.arrow.forward"]
+                : ["iphone.gen3.radiowaves.left.and.right", "iphone.radiowaves.left.and.right"]
+            hint = String(format: NSLocalizedString("Glisse : la souris est sur l'%1$@", comment: ""), device.name)
         } else {
-            symbol = "iphone"; hint = NSLocalizedString("Glisse : prêt, pousse le curseur au bord", comment: "")
+            symbols = [device == .iPad ? "ipad" : "iphone"]
+            hint = NSLocalizedString("Glisse : prêt, pousse le curseur au bord", comment: "")
         }
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: hint)
-            ?? NSImage(systemSymbolName: "iphone", accessibilityDescription: hint)
-        image?.isTemplate = true
-        statusItem.button?.image = image
+        statusItem.button?.image = menuBarImage(symbols, hint: hint, device: device)
         statusItem.button?.toolTip = hint
         statusItem.menu = buildMenu()
+    }
+
+    /// Le premier symbole que ce macOS connaît ; le contour de l'appareil en dernier recours.
+    private func menuBarImage(_ symbols: [String], hint: String, device: Device) -> NSImage? {
+        for name in symbols + [device == .iPad ? "ipad" : "iphone"] {
+            if let image = NSImage(systemSymbolName: name, accessibilityDescription: hint) {
+                image.isTemplate = true
+                return image
+            }
+        }
+        return nil
     }
 
     private func buildMenu() -> NSMenu {
@@ -50,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let dongle = NSMenuItem(title: controller.statusText, action: nil, keyEquivalent: "")
         dongle.isEnabled = false
         menu.addItem(dongle)
-        if !EventTap.isTrusted {
+        if needsAccessibility {
             let warn = NSMenuItem(title: NSLocalizedString("Sans Accessibilité, Glisse voit la souris mais ne peut pas la retenir", comment: ""), action: nil, keyEquivalent: "")
             warn.isEnabled = false
             menu.addItem(warn)
@@ -143,6 +163,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func resetDongle() { controller.resetDongle() }
 
     @objc private func openAccessibility() {
+        // La demande système est ce qui inscrit Glisse dans la liste d'Accessibilité : on passe devant
+        // pour qu'elle s'affiche, puis on ouvre le panneau où il ne reste qu'à cocher.
+        NSApp.activate(ignoringOtherApps: true)
         EventTap.askForTrust()
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)

@@ -8,7 +8,7 @@
 //   B masque                état des boutons : 1 gauche, 2 droit, 4 milieu, 8 arrière, 16 avant
 //   K mods k1 k2 k3 k4 k5 k6   état du clavier : octet de modificateurs HID puis jusqu'à six codes d'usage
 //   R                       tout relâcher, souris et clavier (quand le Mac reprend la main)
-//   ?                       état : répond "glisse <version> paired <0|1> connected <0|1> interval <ms>"
+//   ?                       état : répond "glisse <version> paired <0|1> connected <0|1> interval <ms> bonds <n> addr <mac>"
 //   !                       oublier les appairages (puis oublier « Glisse » dans les réglages iOS et réappairer)
 
 #include <Arduino.h>
@@ -102,6 +102,11 @@ class Callbacks : public NimBLEServerCallbacks {
     connected = true;
     connHandle = info.getConnHandle();
     s->updateConnParams(connHandle, CONN_MIN, CONN_MAX, 0, CONN_TIMEOUT);
+    // C'est au périphérique de demander la sécurité : iOS se reconnecte souvent sans relancer le
+    // chiffrement de lui-même. Sans cette demande, la liaison reste en clair, `paired` reste à 0 et
+    // le Mac refuse de passer dessus (« appareil non relié ») alors que l'appareil est connecté.
+    // Un appareil déjà appairé se rechiffre sans code ; un nouvel appareil voit la demande d'appairage.
+    NimBLEDevice::startSecurity(connHandle);
     Serial.println("connected 1");
   }
   void onDisconnect(NimBLEServer *s, NimBLEConnInfo &info, int reason) override {
@@ -155,7 +160,7 @@ static void handle(const char *cmd) {
       releaseAll();
       break;
     case '?':
-      Serial.printf("glisse %s paired %d connected %d interval %lu\n", VERSION, paired ? 1 : 0, connected ? 1 : 0, (unsigned long)intervalMs);
+      Serial.printf("glisse %s paired %d connected %d interval %lu bonds %d addr %s\n", VERSION, paired ? 1 : 0, connected ? 1 : 0, (unsigned long)intervalMs, NimBLEDevice::getNumBonds(), NimBLEDevice::getAddress().toString().c_str());
       break;
     case '!':
       NimBLEDevice::deleteAllBonds();
@@ -231,6 +236,11 @@ void setup() {
   // réponse de scan ; il ne liste alors qu'un appareil sans nom. L'annonce a la place : drapeaux (3)
   // + apparence (4) + UUID HID 16 bits (4) + nom (8) = 19 octets sur 31. Pas besoin de réponse de scan.
   adv->setName("Glisse");
+  // 20 ms : l'intervalle que recommande Apple pour être découvert et reconnecté de façon fiable.
+  // À l'intervalle par défaut (~300 ms), iOS rate souvent sa fenêtre de scan et ne se reconnecte pas
+  // tout seul après une coupure. Le dongle est alimenté par l'USB, la consommation n'importe pas.
+  adv->setMinInterval(0x20);
+  adv->setMaxInterval(0x20);
   adv->start();
 }
 
