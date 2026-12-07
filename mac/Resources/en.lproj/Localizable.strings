@@ -16,6 +16,8 @@
 "Bord gauche" = "Left edge";
 "Bord droit" = "Right edge";
 "Réglages…" = "Settings…";
+"Ouvrir à l'ouverture de session" = "Open at Login";
+"Impossible de modifier l'ouverture au démarrage" = "Couldn't change Open at Login";
 "Redémarrer le dongle" = "Restart the dongle";
 "Oublier l'appairage du dongle…" = "Forget the dongle pairing…";
 "Quitter Glisse" = "Quit Glisse";

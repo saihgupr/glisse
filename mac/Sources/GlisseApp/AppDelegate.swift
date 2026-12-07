@@ -1,5 +1,6 @@
 import AppKit
 import GlisseCore
+import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
@@ -28,18 +29,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             symbols = ["hand.raised.slash"]
             hint = NSLocalizedString("Glisse : autorise l'Accessibilité dans Réglages Système", comment: "")
         } else if !controller.serial.isOpen {
-            symbols = device == .iPad ? ["ipad.gen2.slash", "ipad.slash"] : ["iphone.slash"]
+            symbols = device == .iPad
+                ? ["ipad.gen2.landscape.slash", "ipad.gen1.landscape.slash", "ipad.gen2.slash"]
+                : ["iphone.slash"]
             hint = NSLocalizedString("Glisse : dongle absent", comment: "")
         } else if !controller.canCross {
-            symbols = device == .iPad ? ["ipad.badge.exclamationmark", "ipad.gen2.badge.exclamationmark"] : ["iphone.badge.exclamationmark"]
+            symbols = device == .iPad
+                ? ["ipad.gen2.landscape.badge.exclamationmark", "ipad.landscape.badge.exclamationmark", "ipad.gen2.badge.exclamationmark"]
+                : ["iphone.badge.exclamationmark"]
             hint = String(format: NSLocalizedString("Glisse : %1$@ non relié", comment: ""), device.name)
         } else if controller.side == .phone {
             symbols = device == .iPad
-                ? ["ipad.gen2.radiowaves.left.and.right", "ipad.radiowaves.left.and.right", "ipad.and.arrow.forward"]
+                ? ["ipad.and.arrow.forward"]
                 : ["iphone.gen3.radiowaves.left.and.right", "iphone.radiowaves.left.and.right"]
             hint = String(format: NSLocalizedString("Glisse : la souris est sur l'%1$@", comment: ""), device.name)
         } else {
-            symbols = [device == .iPad ? "ipad" : "iphone"]
+            symbols = [device == .iPad ? "ipad.gen2.landscape" : "iphone"]
             hint = NSLocalizedString("Glisse : prêt, pousse le curseur au bord", comment: "")
         }
         statusItem.button?.image = menuBarImage(symbols, hint: hint, device: device)
@@ -48,14 +53,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Le premier symbole que ce macOS connaît ; le contour de l'appareil en dernier recours.
+    /// L'iPad est toujours couché, y compris les variantes qui n'existent qu'en portrait.
     private func menuBarImage(_ symbols: [String], hint: String, device: Device) -> NSImage? {
-        for name in symbols + [device == .iPad ? "ipad" : "iphone"] {
+        for name in symbols + [device == .iPad ? "ipad.gen2.landscape" : "iphone"] {
             if let image = NSImage(systemSymbolName: name, accessibilityDescription: hint) {
-                image.isTemplate = true
-                return image
+                let shown = device == .iPad ? landscape(image) : image
+                shown.isTemplate = true
+                return shown
             }
         }
         return nil
+    }
+
+    /// Couche un symbole iPad resté en portrait, sans le redimensionner ni perdre sa finesse.
+    private func landscape(_ image: NSImage) -> NSImage {
+        guard image.size.height > image.size.width else { return image }
+        let size = NSSize(width: image.size.height, height: image.size.width)
+        let rotated = NSImage(size: size, flipped: false) { rect in
+            guard let context = NSGraphicsContext.current else { return false }
+            context.cgContext.translateBy(x: rect.midX, y: rect.midY)
+            context.cgContext.rotate(by: -.pi / 2)
+            image.draw(in: NSRect(x: -image.size.width / 2, y: -image.size.height / 2,
+                                  width: image.size.width, height: image.size.height))
+            return true
+        }
+        rotated.isTemplate = true
+        return rotated
     }
 
     private func buildMenu() -> NSMenu {
@@ -110,6 +133,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let settings = NSMenuItem(title: NSLocalizedString("Réglages…", comment: ""), action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
+
+        let login = NSMenuItem(title: NSLocalizedString("Ouvrir à l'ouverture de session", comment: ""), action: #selector(toggleLoginItem), keyEquivalent: "")
+        login.target = self
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        menu.addItem(login)
         menu.addItem(.separator())
 
         let reset = NSMenuItem(title: NSLocalizedString("Redémarrer le dongle", comment: ""), action: #selector(resetDongle), keyEquivalent: "")
@@ -161,6 +189,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func resetDongle() { controller.resetDongle() }
+
+    /// macOS 13 et suivants gèrent l'ouverture au lancement via ServiceManagement : pas de plist à écrire.
+    /// Si l'utilisateur doit encore approuver l'élément, on ouvre directement Réglages › Général › Ouverture.
+    @objc private func toggleLoginItem() {
+        let service = SMAppService.mainApp
+        do {
+            switch service.status {
+            case .enabled, .requiresApproval:
+                try service.unregister()
+            default:
+                try service.register()
+                if service.status == .requiresApproval {
+                    SMAppService.openSystemSettingsLoginItems()
+                }
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = NSLocalizedString("Impossible de modifier l'ouverture au démarrage", comment: "")
+            alert.informativeText = error.localizedDescription
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
+        refresh()
+    }
 
     @objc private func openAccessibility() {
         // La demande système est ce qui inscrit Glisse dans la liste d'Accessibilité : on passe devant
