@@ -17,6 +17,15 @@
 "Bord droit" = "Right edge";
 "Réglages…" = "Settings…";
 "Ouvrir à l'ouverture de session" = "Open at Login";
+"Fais glisser Glisse dans la liste" = "Drag Glisse into the list";
+"Dépose l'icône sur la liste Accessibilité dans Réglages Système, puis active Glisse." = "Drop the icon on the Accessibility list in System Settings, then switch Glisse on.";
+"Ouvrir les réglages Accessibilité" = "Open Accessibility Settings";
+"Plus tard" = "Not Now";
+"Fais glisser dans la liste Accessibilité" = "Drag into the Accessibility list";
+"Ouvre le panneau Accessibilité dans Réglages Système" = "Opens the Accessibility pane in System Settings";
+"Ferme sans rien changer aux réglages" = "Closes this without changing any settings";
+"Icône de Glisse" = "Glisse app icon";
+"Fais glisser l'icône sur la liste Accessibilité pour ajouter Glisse" = "Drag the icon onto the Accessibility list to add Glisse";
 "Impossible de modifier l'ouverture au démarrage" = "Couldn't change Open at Login";
 "Redémarrer le dongle" = "Restart the dongle";
 "Oublier l'appairage du dongle…" = "Forget the dongle pairing…";

@@ -6,6 +6,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private let controller = Controller()
     private let settingsWindow = SettingsWindow()
+    private var grantPanel: DragToGrantPanel?
+    /// « Plus tard » a été cliqué : ne pas rouvrir le panneau tant que l'état n'a pas changé.
+    private var grantPanelDismissed = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -20,6 +23,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var needsAccessibility: Bool { !EventTap.isTrusted || !controller.isListening }
 
     private func refresh() {
+        // L'Accessibilité manque : le panneau de glisser-déposer s'affiche (sauf « Plus tard »).
+        // Elle arrive : il se ferme tout seul.
+        if needsAccessibility {
+            if !grantPanelDismissed { showGrantPanel() }
+        } else {
+            grantPanel?.dismissIfVisible()
+            grantPanelDismissed = false
+        }
         let device = Preferences.shared.device
         // L'iPad a moins de variantes que l'iPhone dans SF Symbols : on essaie plusieurs noms, du plus
         // précis au plus simple, et le premier qui existe sur ce macOS est affiché.
@@ -217,12 +228,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openAccessibility() {
-        // La demande système est ce qui inscrit Glisse dans la liste d'Accessibilité : on passe devant
-        // pour qu'elle s'affiche, puis on ouvre le panneau où il ne reste qu'à cocher.
-        NSApp.activate(ignoringOtherApps: true)
-        EventTap.askForTrust()
+        // Le panneau de glisser-déposer par-dessus le panneau Accessibilité ouvert : on dépose
+        // l'icône sur la liste, puis on coche. Glisse ne passe jamais au premier plan.
+        grantPanelDismissed = false
+        showGrantPanel()
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    private func showGrantPanel() {
+        if grantPanel == nil {
+            let panel = DragToGrantPanel()
+            panel.onDismiss = { [weak self] in self?.grantPanelDismissed = true }
+            grantPanel = panel
+        }
+        grantPanel?.show()
     }
 }

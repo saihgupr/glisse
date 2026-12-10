@@ -14,8 +14,10 @@
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <NimBLEHIDDevice.h>
+#include <esp_idf_version.h>
+#include <esp_task_wdt.h>
 
-static const char *VERSION = "0.3.1";
+static const char *VERSION = "0.3.2";
 static const uint32_t BAUD = 115200;
 static const uint8_t REPORT_MOUSE = 1;
 static const uint8_t REPORT_KEYBOARD = 2;
@@ -85,6 +87,7 @@ static NimBLECharacteristic *mouseReport;
 static NimBLECharacteristic *keyboardReport;
 
 static volatile bool connected = false, paired = false;
+static bool advertising = false;
 static uint16_t connHandle = 0;
 static uint32_t intervalMs = 15;
 
@@ -100,6 +103,7 @@ static int8_t clamp127(int32_t v) { return v > 127 ? 127 : v < -127 ? -127 : (in
 class Callbacks : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer *s, NimBLEConnInfo &info) override {
     connected = true;
+    advertising = false;
     connHandle = info.getConnHandle();
     s->updateConnParams(connHandle, CONN_MIN, CONN_MAX, 0, CONN_TIMEOUT);
     // C'est au périphérique de demander la sécurité : iOS se reconnecte souvent sans relancer le
@@ -113,7 +117,10 @@ class Callbacks : public NimBLEServerCallbacks {
     connected = false;
     paired = false;
     Serial.println("paired 0");
-    NimBLEDevice::startAdvertising();
+    // Reprendre l'annonce tout de suite, mais sans s'y fier : si cet appel échoue (pile pas
+    // encore prête juste après la coupure), la boucle ci-dessous réessaie toutes les secondes.
+    // Sans ça, un iPad repassé en veille rendait le dongle invisible jusqu'au débranchement.
+    advertising = NimBLEDevice::startAdvertising();
   }
   void onAuthenticationComplete(NimBLEConnInfo &info) override {
     paired = info.isEncrypted();
@@ -210,6 +217,18 @@ static void refreshInterval() {
 
 void setup() {
   Serial.begin(BAUD);
+  // Si la boucle se bloque (série USB sans hôte qui lit, pile Bluetooth coincée), la carte
+  // redémarre toute seule au lieu d'attendre qu'on la débranche. Les liens sont gardés.
+#if ESP_IDF_VERSION_MAJOR >= 5
+  esp_task_wdt_config_t wdtConfig = {};
+  wdtConfig.timeout_ms = 5000;
+  wdtConfig.idle_core_mask = 0;
+  wdtConfig.trigger_panic = true;
+  esp_task_wdt_init(&wdtConfig);
+#else
+  esp_task_wdt_init(5000, true);
+#endif
+  esp_task_wdt_add(NULL);
   NimBLEDevice::init("Glisse");
   NimBLEDevice::setPower(9);
   NimBLEDevice::setSecurityAuth(true, false, true);  // lien chiffré et mémorisé, sans code
@@ -241,10 +260,11 @@ void setup() {
   // tout seul après une coupure. Le dongle est alimenté par l'USB, la consommation n'importe pas.
   adv->setMinInterval(0x20);
   adv->setMaxInterval(0x20);
-  adv->start();
+  advertising = adv->start();
 }
 
 void loop() {
+  esp_task_wdt_reset();
   readSerial();
 
   static uint32_t lastReport = 0, lastRefresh = 0;
@@ -260,5 +280,8 @@ void loop() {
   if (now - lastRefresh >= 1000) {
     lastRefresh = now;
     refreshInterval();
+    // Hors connexion, l'annonce doit tourner : garantie vérifiée ici, pas seulement dans
+    // le callback de déconnexion (voir onDisconnect).
+    if (!connected && !advertising) advertising = NimBLEDevice::getAdvertising()->start();
   }
 }

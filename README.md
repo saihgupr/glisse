@@ -63,7 +63,7 @@ make upload                 # BOARD=classic by default; BOARD=s3 or BOARD=c3 for
 ```
 
 The port is detected (`/dev/cu.usbserial*`, `usbmodem*`…); pass `PORT=/dev/cu.xxx` if you have several.
-`make monitor` opens the serial monitor: type `?` to get `glisse 0.3.1 paired 0 connected 0 interval 15 bonds 0 addr aa:bb:cc:dd:ee:ff`.
+`make monitor` opens the serial monitor: type `?` to get `glisse 0.3.2 paired 0 connected 0 interval 15 bonds 0 addr aa:bb:cc:dd:ee:ff`.
 
 > On an Apple Silicon Mac without Rosetta, the `ctags` tool Arduino ships is x86-only. `brew install ctags`, then
 > replace `~/Library/Arduino15/packages/builtin/tools/ctags/5.8-arduino11/ctags` with a symlink to
@@ -89,7 +89,8 @@ cd ../mac
 ./scripts/install.sh        # builds Glisse.app, copies it to ~/Applications and launches it
 ```
 
-macOS asks for the **Accessibility** permission: Glisse needs it to read the mouse and keyboard and to hold them
+macOS asks for the **Accessibility** permission: a small panel shows Glisse's icon — drag it onto the Accessibility
+list in System Settings, then switch Glisse on. Glisse needs it to read the mouse and keyboard and to hold them
 back while they are on the iPhone. An iPhone icon appears in the menu bar: crossed out without the dongle, with an
 exclamation mark until the iPhone is connected, plain when ready.
 
@@ -104,6 +105,7 @@ hoc otherwise (macOS then forgets the permission after each rebuild).
 - **Come back**: push the pointer against the Mac side of the iPhone, or press the shortcut (**⌃⌥⌘P** by default)
   from anywhere. The shortcut also sends the cursor over from wherever it is, and brings it back to the same spot.
 - **Lose the dongle or the phone**: the Mac takes the mouse back on its own.
+- **The dongle goes quiet** (Mac slept, USB wedged, board stuck): Glisse notices the silence within seconds, reopens the serial port and, if that is not enough, restarts the board itself. No unplugging. A dongle that stops being seen by the phone also restarts its Bluetooth advertising on its own.
 
 If another Mac or an iPad is linked with Universal Control, it claims a screen edge too, and wins: macOS handles
 it before Glisse sees anything. In System Settings › Displays, put that device on the side opposite the iPhone,

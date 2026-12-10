@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import AppKit
 import GlisseCore
 
 /// Le port série USB du dongle : ouverture, lignes reçues, écriture, reconnexion quand il est débranché.
@@ -12,6 +13,8 @@ final class SerialPort {
     private var source: DispatchSourceRead?
     private var buffer = Data()
     private var retry: Timer?
+    private var watchdog = DongleWatchdog()
+    private var wakeObservers: [NSObjectProtocol] = []
     private let preferredPath: () -> String
 
     var isOpen: Bool { fd >= 0 }
@@ -20,17 +23,47 @@ final class SerialPort {
         self.preferredPath = preferredPath
     }
 
-    /// Cherche le dongle toutes les deux secondes tant qu'il n'est pas ouvert.
+    /// Cherche le dongle toutes les deux secondes tant qu'il n'est pas ouvert. Ouvert mais muet :
+    /// le chien de garde rouvre le port, puis redémarre la carte, au lieu d'interroger un dongle
+    /// mort jusqu'à ce qu'on le débranche à la main.
     func start() {
         tryOpen()
         retry = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             guard let self else { return }
-            if self.isOpen { self.write(Wire.status) } else { self.tryOpen() }
+            guard self.isOpen else { self.tryOpen(); return }
+            switch self.watchdog.action(at: Date()) {
+            case .none:
+                self.write(Wire.status)
+            case .reopenPort:
+                log.notice("dongle muet : réouverture du port série")
+                self.close()
+                self.tryOpen()
+            case .resetBoard:
+                log.notice("dongle toujours muet : reset de la carte")
+                self.resetBoard()
+            }
         }
+        // Après un sommeil du Mac, le descripteur série survit souvent mais le dongle ne répond
+        // plus (DTR tombé, USB en suspend) : on ferme avant de dormir et on rouvre au réveil.
+        let center = NSWorkspace.shared.notificationCenter
+        wakeObservers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.close()
+        })
+        wakeObservers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            log.notice("réveil du Mac : réouverture du port série")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self else { return }
+                self.close()
+                self.tryOpen()
+            }
+        })
     }
 
     func stop() {
         retry?.invalidate()
+        for observer in wakeObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        wakeObservers = []
         close()
     }
 
@@ -46,8 +79,12 @@ final class SerialPort {
     }
 
     private func tryOpen() {
+        guard !isOpen else { return }
+        // Le chemin préféré d'abord, mais pas seulement lui : après un sommeil ou un
+        // débranchement, le port peut être renuméroté et l'ancien chemin ne reviendra jamais.
         let preferred = preferredPath()
-        let paths = preferred.isEmpty ? Self.candidates() : [preferred]
+        var paths = Self.candidates()
+        if !preferred.isEmpty { paths = [preferred] + paths.filter { $0 != preferred } }
         for p in paths where open(path: p) { return }
     }
 
@@ -69,9 +106,13 @@ final class SerialPort {
         fd = handle
         self.path = path
         buffer.removeAll()
+        watchdog.noteOpened(at: Date())
+        log.notice("dongle ouvert sur \(path, privacy: .public)")
         let src = DispatchSource.makeReadSource(fileDescriptor: handle, queue: .main)
         src.setEventHandler { [weak self] in self?.readAvailable() }
-        src.setCancelHandler { Darwin.close(handle) }
+        // La fermeture se fait dans close(), de façon synchrone : un handler de cancel exécuté
+        // plus tard fermerait au hasard le descripteur déjà réutilisé par une réouverture.
+        src.setCancelHandler { }
         src.resume()
         source = src
         onStateChange?()
@@ -99,15 +140,22 @@ final class SerialPort {
         // La séquence a baissé DTR : on le remonte, sinon le dongle se tait sur le série.
         Self.holdDTR(fd)
         buffer.removeAll()
+        watchdog.noteReset(at: Date())
+        log.notice("reset de la carte demandé")
+        onStateChange?()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.write(Wire.status) }
     }
 
     private func close() {
         guard fd >= 0 else { return }
-        source?.cancel()
-        source = nil
+        let handle = fd
+        let oldPath = path
         fd = -1
         path = nil
+        source?.cancel()
+        source = nil
+        Darwin.close(handle)
+        if let oldPath { log.notice("port série fermé (\(oldPath, privacy: .public))") }
         onStateChange?()
     }
 
@@ -118,7 +166,10 @@ final class SerialPort {
             if n == 0 || (errno != EAGAIN && errno != EINTR) { close() }
             return
         }
+        watchdog.noteRx(at: Date())
         buffer.append(contentsOf: chunk[0..<n])
+        // Ligne jamais terminée = bruit : ne pas laisser le tampon grossir sans fin.
+        if buffer.count > 4096, !buffer.contains(0x0A) { buffer.removeAll() }
         while let nl = buffer.firstIndex(of: 0x0A) {
             let lineData = buffer[buffer.startIndex..<nl]
             buffer.removeSubrange(buffer.startIndex...nl)
@@ -136,12 +187,15 @@ final class SerialPort {
         guard handle >= 0 else { return }
         let bytes = Array(text.utf8)
         writer.async { [weak self] in
+            guard let self, self.fd == handle else { return }
             var offset = 0
             while offset < bytes.count {
+                // Port rouvert entre-temps : ne pas écrire par le nouveau descripteur celui-ci.
+                guard self.fd == handle else { return }
                 let n = bytes[offset...].withUnsafeBufferPointer { Darwin.write(handle, $0.baseAddress, $0.count) }
                 if n < 0 {
                     if errno == EAGAIN { usleep(500); continue }
-                    DispatchQueue.main.async { self?.close() }
+                    DispatchQueue.main.async { self.close() }
                     return
                 }
                 offset += n

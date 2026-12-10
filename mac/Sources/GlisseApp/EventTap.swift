@@ -17,7 +17,8 @@ final class EventTap {
 
     var isRunning: Bool { port != nil }
 
-    /// Démarre l'écoute. Demande l'accès Accessibilité à macOS s'il manque (une fenêtre système, une fois).
+    /// Démarre l'écoute. Échoue sans l'autorisation Accessibilité ; l'appelant réessaie
+    /// jusqu'à ce qu'elle soit donnée (panneau de glisser-déposer, voir DragToGrantPanel).
     func start() -> Bool {
         guard port == nil else { return true }
         let mask: CGEventMask = [
@@ -68,9 +69,4 @@ final class EventTap {
     }
 
     static var isTrusted: Bool { AXIsProcessTrusted() }
-
-    static func askForTrust() {
-        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
-    }
 }

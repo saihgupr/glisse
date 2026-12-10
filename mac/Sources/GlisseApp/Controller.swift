@@ -32,6 +32,8 @@ final class Controller {
     private let shield = Shield()
     /// Où le curseur du Mac est parqué pendant que la souris est sur l'iPhone.
     private var parked: CGPoint = .zero
+    /// Depuis quand le dongle se dit non relié en Bluetooth ; au-delà d'un délai, reset de la carte.
+    private var disconnectedSince: Date?
 
     /// Le raccourci qui bascule à la main (⌃⌥⌘P par défaut), réglable.
     private(set) var hotKey = Preferences.shared.hotKey
@@ -54,11 +56,13 @@ final class Controller {
         serial.onLine = { [weak self] line in self?.received(line) }
         serial.onStateChange = { [weak self] in
             guard let self else { return }
-            if !self.serial.isOpen {
-                self.dongle = nil
-                if self.side == .phone { self.returnToMac(yFraction: 0.5, pointerAtMacSide: false) }
-                self.phonePointerAtMacSide = false
-            }
+            // Port fermé, rouvert ou carte redémarrée par le chien de garde : l'état Bluetooth
+            // connu ne vaut plus rien, et si la souris est sur l'appareil elle revient sur le Mac.
+            self.dongle = nil
+            self.intervalMs = nil
+            self.disconnectedSince = nil
+            if self.side == .phone { self.returnToMac(yFraction: 0.5, pointerAtMacSide: false) }
+            self.phonePointerAtMacSide = false
             self.onChange?()
         }
     }
@@ -66,7 +70,8 @@ final class Controller {
     func start() {
         CursorHider.allowHidingInBackground()
         serial.start()
-        if !EventTap.isTrusted { EventTap.askForTrust() }
+        // Pas de demande système au lancement : si l'Accessibilité manque, le panneau de
+        // glisser-déposer s'affiche (voir AppDelegate) et le tap se créera quand elle arrivera.
         startTapWhenAllowed()
     }
 
@@ -293,6 +298,21 @@ final class Controller {
         case .status(let paired, let connected):
             dongle = (paired, connected)
             intervalMs = Wire.interval(in: line)
+            if connected {
+                disconnectedSince = nil
+            } else if let since = disconnectedSince {
+                // Non relié depuis longtemps : si l'iPad dort ou est éteint, rien à perdre ;
+                // si le dongle a raté la reprise de l'annonce Bluetooth après une coupure
+                // (l'iPad ne le reverra jamais, il fallait débrancher), le reset la relance.
+                // Les liens Bluetooth sont gardés, et un appareil absent se reconnectera.
+                if Date().timeIntervalSince(since) >= 120 {
+                    log.notice("dongle non relié depuis longtemps : reset, au cas où l'annonce serait coincée")
+                    serial.resetBoard()
+                    disconnectedSince = Date()
+                }
+            } else {
+                disconnectedSince = Date()
+            }
         case .paired(let paired):
             dongle = (paired, paired || (dongle?.connected ?? false))
             if !paired {
