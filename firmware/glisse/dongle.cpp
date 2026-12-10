@@ -88,6 +88,10 @@ static NimBLECharacteristic *keyboardReport;
 
 static volatile bool connected = false, paired = false;
 static bool advertising = false;
+// Les callbacks Bluetooth ne doivent jamais écrire sur le série : un Serial.println depuis
+// la tâche BLE peut bloquer sur le mutex USB tenu par la boucle (et réciproquement).
+// Ils déposent juste l'état ici, la boucle l'imprime.
+static volatile int pendingPaired = -1;
 static uint16_t connHandle = 0;
 static uint32_t intervalMs = 15;
 
@@ -111,12 +115,11 @@ class Callbacks : public NimBLEServerCallbacks {
     // le Mac refuse de passer dessus (« appareil non relié ») alors que l'appareil est connecté.
     // Un appareil déjà appairé se rechiffre sans code ; un nouvel appareil voit la demande d'appairage.
     NimBLEDevice::startSecurity(connHandle);
-    Serial.println("connected 1");
   }
   void onDisconnect(NimBLEServer *s, NimBLEConnInfo &info, int reason) override {
     connected = false;
     paired = false;
-    Serial.println("paired 0");
+    pendingPaired = 0;
     // Reprendre l'annonce tout de suite, mais sans s'y fier : si cet appel échoue (pile pas
     // encore prête juste après la coupure), la boucle ci-dessous réessaie toutes les secondes.
     // Sans ça, un iPad repassé en veille rendait le dongle invisible jusqu'au débranchement.
@@ -124,7 +127,7 @@ class Callbacks : public NimBLEServerCallbacks {
   }
   void onAuthenticationComplete(NimBLEConnInfo &info) override {
     paired = info.isEncrypted();
-    Serial.printf("paired %d\n", paired ? 1 : 0);
+    pendingPaired = paired ? 1 : 0;
   }
 };
 
@@ -265,6 +268,10 @@ void setup() {
 
 void loop() {
   esp_task_wdt_reset();
+  if (pendingPaired >= 0) {
+    Serial.printf("paired %d\n", pendingPaired);
+    pendingPaired = -1;
+  }
   readSerial();
 
   static uint32_t lastReport = 0, lastRefresh = 0;
