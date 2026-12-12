@@ -22,6 +22,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Le tap ne tourne pas : c'est l'Accessibilité qui manque (ou qui n'a pas été prise en compte).
     private var needsAccessibility: Bool { !EventTap.isTrusted || !controller.isListening }
 
+    /// Les deux côtés, dans l'ordre d'affichage.
+    private let slots = Edge.allCases
+
+    /// La ligne d'état d'un dongle : « appareil : état ».
+    private func slotLine(_ slot: Edge) -> String {
+        String(format: NSLocalizedString("%1$@ : %2$@", comment: ""),
+               Preferences.shared.device(for: slot).name, controller.statusText(for: slot))
+    }
+
+    private func other(_ slot: Edge) -> Edge { slot == .left ? .right : .left }
+
     private func refresh() {
         // L'Accessibilité manque : le panneau de glisser-déposer s'affiche (sauf « Plus tard »).
         // Elle arrive : il se ferme tout seul.
@@ -31,35 +42,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             grantPanel?.dismissIfVisible()
             grantPanelDismissed = false
         }
-        let device = Preferences.shared.device
+        let active = controller.activeSlot
+        // L'icône montre l'appareil du côté où est la souris ; sur le Mac, celui du dernier côté utilisé.
+        let shownSlot = active ?? controller.lastActiveSlot
+        // Chaque dongle a sa ligne : elle sert d'infobulle et de description pour VoiceOver.
+        let slotStatus = slots.map(slotLine).joined(separator: "\n")
+        let openSlots = slots.filter { controller.serial(for: $0).isOpen }
+
         // L'iPad a moins de variantes que l'iPhone dans SF Symbols : on essaie plusieurs noms, du plus
         // précis au plus simple, et le premier qui existe sur ce macOS est affiché.
         let symbols: [String]
         let hint: String
+        let device: Device
         if needsAccessibility {
+            device = Preferences.shared.device(for: shownSlot)
             symbols = ["hand.raised.slash"]
             hint = NSLocalizedString("Glisse : autorise l'Accessibilité dans Réglages Système", comment: "")
-        } else if !controller.serial.isOpen {
+        } else if openSlots.isEmpty {
+            device = Preferences.shared.device(for: shownSlot)
             symbols = device == .iPad
                 ? ["ipad.gen2.landscape.slash", "ipad.gen1.landscape.slash", "ipad.gen2.slash"]
                 : ["iphone.slash"]
-            hint = NSLocalizedString("Glisse : dongle absent", comment: "")
-        } else if !controller.canCross {
+            // Les deux lignes disent lequel des deux dongles manque.
+            hint = slotStatus
+        } else if !openSlots.contains(where: { controller.canCross($0) }) {
+            device = Preferences.shared.device(for: openSlots[0])
             symbols = device == .iPad
                 ? ["ipad.gen2.landscape.badge.exclamationmark", "ipad.landscape.badge.exclamationmark", "ipad.gen2.badge.exclamationmark"]
                 : ["iphone.badge.exclamationmark"]
             hint = String(format: NSLocalizedString("Glisse : %1$@ non relié", comment: ""), device.name)
-        } else if controller.side == .phone {
+        } else if let active {
+            device = Preferences.shared.device(for: active)
             symbols = device == .iPad
                 ? ["ipad.and.arrow.forward"]
                 : ["iphone.gen3.radiowaves.left.and.right", "iphone.radiowaves.left.and.right"]
             hint = String(format: NSLocalizedString("Glisse : la souris est sur l'%1$@", comment: ""), device.name)
         } else {
+            device = Preferences.shared.device(for: shownSlot)
             symbols = [device == .iPad ? "ipad.gen2.landscape" : "iphone"]
             hint = NSLocalizedString("Glisse : prêt, pousse le curseur au bord", comment: "")
         }
         statusItem.button?.image = menuBarImage(symbols, hint: hint, device: device)
-        statusItem.button?.toolTip = hint
+        // Sans l'Accessibilité, l'infobulle dit quoi faire ; sinon, une ligne d'état par dongle.
+        statusItem.button?.toolTip = needsAccessibility ? hint : slotStatus
         statusItem.menu = buildMenu()
     }
 
@@ -93,17 +118,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func buildMenu() -> NSMenu {
-        let device = Preferences.shared.device.name
         let menu = NSMenu()
-        let stateText = controller.side == .phone
-            ? String(format: NSLocalizedString("La souris est sur l'%1$@", comment: ""), device)
-            : NSLocalizedString("La souris est sur le Mac", comment: "")
+        let active = controller.activeSlot
+        let stateText = active.map { String(format: NSLocalizedString("La souris est sur l'%1$@", comment: ""), Preferences.shared.device(for: $0).name) }
+            ?? NSLocalizedString("La souris est sur le Mac", comment: "")
         let state = NSMenuItem(title: stateText, action: nil, keyEquivalent: "")
         state.isEnabled = false
         menu.addItem(state)
-        let dongle = NSMenuItem(title: controller.statusText, action: nil, keyEquivalent: "")
-        dongle.isEnabled = false
-        menu.addItem(dongle)
+        // Un état par dongle, en lecture seule.
+        for slot in slots {
+            let item = NSMenuItem(title: slotLine(slot), action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+        }
         if needsAccessibility {
             let warn = NSMenuItem(title: NSLocalizedString("Sans Accessibilité, Glisse voit la souris mais ne peut pas la retenir", comment: ""), action: nil, keyEquivalent: "")
             warn.isEnabled = false
@@ -114,31 +141,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         menu.addItem(.separator())
 
-        let toggleTitle = controller.side == .phone
+        // On revient au Mac si la souris y est déjà ; sinon on va vers le côté qu'on peut rejoindre.
+        let target = active ?? (controller.canCross(controller.lastActiveSlot) ? controller.lastActiveSlot : other(controller.lastActiveSlot))
+        let toggleTitle = active != nil
             ? NSLocalizedString("Revenir au Mac", comment: "")
-            : String(format: NSLocalizedString("Passer sur l'%1$@", comment: ""), device)
+            : String(format: NSLocalizedString("Passer sur l'%1$@", comment: ""), Preferences.shared.device(for: target).name)
+        let hotKey = Preferences.shared.hotKey
         let toggle = NSMenuItem(title: toggleTitle, action: #selector(toggleSide),
-                                keyEquivalent: KeyLabel.menuEquivalent(for: controller.hotKey.keyCode))
-        toggle.keyEquivalentModifierMask = KeyLabel.menuModifiers(controller.hotKey.flags)
+                                keyEquivalent: KeyLabel.menuEquivalent(for: hotKey.keyCode))
+        toggle.keyEquivalentModifierMask = KeyLabel.menuModifiers(hotKey.flags)
         toggle.target = self
-        toggle.isEnabled = controller.canCross || controller.side == .phone
+        toggle.isEnabled = active != nil || slots.contains { controller.canCross($0) }
         menu.addItem(toggle)
-
-        let edgeTitle = NSLocalizedString("Sortie du curseur", comment: "")
-        let edgeItem = NSMenuItem(title: edgeTitle, action: nil, keyEquivalent: "")
-        let edgeMenu = NSMenu(title: edgeTitle)
-        for edge in [Edge.left, Edge.right] {
-            let title = edge == .left
-                ? NSLocalizedString("Bord gauche", comment: "")
-                : NSLocalizedString("Bord droit", comment: "")
-            let item = NSMenuItem(title: title, action: #selector(chooseEdge(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = edge.rawValue
-            item.state = Preferences.shared.edge == edge ? .on : .off
-            edgeMenu.addItem(item)
-        }
-        edgeItem.submenu = edgeMenu
-        menu.addItem(edgeItem)
         menu.addItem(.separator())
 
         let settings = NSMenuItem(title: NSLocalizedString("Réglages…", comment: ""), action: #selector(openSettings), keyEquivalent: ",")
@@ -151,14 +165,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(login)
         menu.addItem(.separator())
 
-        let reset = NSMenuItem(title: NSLocalizedString("Redémarrer le dongle", comment: ""), action: #selector(resetDongle), keyEquivalent: "")
-        reset.target = self
-        reset.isEnabled = controller.serial.isOpen
-        menu.addItem(reset)
-        let forget = NSMenuItem(title: NSLocalizedString("Oublier l'appairage du dongle…", comment: ""), action: #selector(forgetPairing), keyEquivalent: "")
-        forget.target = self
-        forget.isEnabled = controller.serial.isOpen
-        menu.addItem(forget)
+        // Chaque dongle a son sous-menu : on ne redémarre ou n'oublie que celui qu'on vise.
+        for slot in slots {
+            let title = slot == .left
+                ? NSLocalizedString("Dongle de gauche", comment: "")
+                : NSLocalizedString("Dongle de droite", comment: "")
+            let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let submenu = NSMenu(title: title)
+            let open = controller.serial(for: slot).isOpen
+            let reset = NSMenuItem(title: NSLocalizedString("Redémarrer le dongle", comment: ""), action: #selector(resetDongle(_:)), keyEquivalent: "")
+            reset.target = self
+            reset.representedObject = slot.rawValue
+            reset.isEnabled = open
+            submenu.addItem(reset)
+            let forget = NSMenuItem(title: NSLocalizedString("Oublier l'appairage du dongle…", comment: ""), action: #selector(forgetPairing(_:)), keyEquivalent: "")
+            forget.target = self
+            forget.representedObject = slot.rawValue
+            forget.isEnabled = open
+            submenu.addItem(forget)
+            parent.submenu = submenu
+            menu.addItem(parent)
+        }
         menu.addItem(.separator())
 
         let quit = NSMenuItem(title: NSLocalizedString("Quitter Glisse", comment: ""), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -168,26 +195,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleSide() { controller.toggle() }
 
-    /// Changer le bord de sortie depuis la barre des menus, sans ouvrir les Réglages.
-    @objc private func chooseEdge(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let edge = Edge(rawValue: raw) else { return }
-        Preferences.shared.edge = edge
-        controller.applyPreferences()
-        refresh()
-    }
-
     @objc private func openSettings() {
         settingsWindow.show(SettingsActions(
-            status: { [weak self] in self?.controller.statusText ?? "" },
+            status: { [weak self] slot in self?.controller.statusText(for: slot) ?? "" },
             apply: { [weak self] in self?.controller.applyPreferences(); self?.refresh() },
-            forgetPairing: { [weak self] in self?.forgetPairing() },
-            resetDongle: { [weak self] in self?.controller.resetDongle() },
+            forgetPairing: { [weak self] slot in self?.confirmForgetPairing(for: slot) },
+            resetDongle: { [weak self] slot in self?.controller.resetDongle(for: slot) },
             setHotKeyEnabled: { [weak self] on in self?.controller.hotKeyEnabled = on }))
     }
 
+    /// Le côté visé par un élément de menu, rangé dans `representedObject` à la construction.
+    private func edge(from sender: NSMenuItem) -> Edge? {
+        guard let raw = sender.representedObject as? String else { return nil }
+        return Edge(rawValue: raw)
+    }
+
+    @objc private func resetDongle(_ sender: NSMenuItem) {
+        guard let slot = edge(from: sender) else { return }
+        controller.resetDongle(for: slot)
+    }
+
+    @objc private func forgetPairing(_ sender: NSMenuItem) {
+        guard let slot = edge(from: sender) else { return }
+        confirmForgetPairing(for: slot)
+    }
+
     /// Irréversible côté dongle : l'appareil devra oublier « Glisse » et se réappairer. On demande d'abord.
-    @objc private func forgetPairing() {
-        let device = Preferences.shared.device.name
+    /// La confirmation vit ici pour les deux chemins, le menu et les Réglages.
+    private func confirmForgetPairing(for slot: Edge) {
+        let device = Preferences.shared.device(for: slot).name
         let alert = NSAlert()
         alert.messageText = NSLocalizedString("Oublier l'appairage du dongle ?", comment: "")
         alert.informativeText = String(format: NSLocalizedString("Le dongle efface ses liens Bluetooth. Il faudra ensuite oublier « Glisse » dans les réglages Bluetooth de l'%1$@ et le réappairer depuis AssistiveTouch.", comment: ""), device)
@@ -196,10 +232,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: NSLocalizedString("Annuler", comment: ""))
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        controller.serial.write(Wire.forgetPairing)
+        controller.forgetPairing(for: slot)
     }
-
-    @objc private func resetDongle() { controller.resetDongle() }
 
     /// macOS 13 et suivants gèrent l'ouverture au lancement via ServiceManagement : pas de plist à écrire.
     /// Si l'utilisateur doit encore approuver l'élément, on ouvre directement Réglages › Général › Ouverture.

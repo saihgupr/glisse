@@ -19,8 +19,28 @@ final class SerialPort {
 
     var isOpen: Bool { fd >= 0 }
 
-    init(preferredPath: @escaping () -> String) {
+    /// Les chemins déjà tenus par une instance : deux dongles, deux ports, et aucun ne doit voler
+    /// celui de l'autre en se rabattant sur les candidats.
+    private static let claimedLock = NSLock()
+    private static var claimedPaths: Set<String> = []
+
+    private static func claimIfFree(_ path: String) -> Bool {
+        claimedLock.lock()
+        defer { claimedLock.unlock() }
+        guard !claimedPaths.contains(path) else { return false }
+        claimedPaths.insert(path)
+        return true
+    }
+
+    private static func unclaim(_ path: String) {
+        claimedLock.lock()
+        defer { claimedLock.unlock() }
+        claimedPaths.remove(path)
+    }
+
+    init(preferredPath: @escaping () -> String, label: String = "io.snouzy.glisse.serial") {
         self.preferredPath = preferredPath
+        writer = DispatchQueue(label: label, qos: .userInteractive)
     }
 
     /// Cherche le dongle toutes les deux secondes tant qu'il n'est pas ouvert. Ouvert mais muet :
@@ -82,10 +102,15 @@ final class SerialPort {
         guard !isOpen else { return }
         // Le chemin préféré d'abord, mais pas seulement lui : après un sommeil ou un
         // débranchement, le port peut être renuméroté et l'ancien chemin ne reviendra jamais.
+        // Un port déjà tenu par l'autre dongle est sauté : chacun ouvre le sien.
         let preferred = preferredPath()
         var paths = Self.candidates()
         if !preferred.isEmpty { paths = [preferred] + paths.filter { $0 != preferred } }
-        for p in paths where open(path: p) { return }
+        for p in paths {
+            guard Self.claimIfFree(p) else { continue }
+            if open(path: p) { return }
+            Self.unclaim(p)
+        }
     }
 
     private func open(path: String) -> Bool {
@@ -146,7 +171,7 @@ final class SerialPort {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.write(Wire.status) }
     }
 
-    private func close() {
+    func close() {
         guard fd >= 0 else { return }
         let handle = fd
         let oldPath = path
@@ -155,7 +180,10 @@ final class SerialPort {
         source?.cancel()
         source = nil
         Darwin.close(handle)
-        if let oldPath { log.notice("port série fermé (\(oldPath, privacy: .public))") }
+        if let oldPath {
+            Self.unclaim(oldPath)
+            log.notice("port série fermé (\(oldPath, privacy: .public))")
+        }
         onStateChange?()
     }
 
@@ -179,7 +207,7 @@ final class SerialPort {
         }
     }
 
-    private let writer = DispatchQueue(label: "io.snouzy.glisse.serial", qos: .userInteractive)
+    private let writer: DispatchQueue
 
     /// Écrit en dehors du fil appelant : le tap d'événements doit répondre vite, sinon macOS le désactive.
     func write(_ text: String) {

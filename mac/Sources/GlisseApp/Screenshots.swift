@@ -9,11 +9,12 @@ enum Screenshots {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let status = String(format: NSLocalizedString("Dongle sur %1$@, relié à l'%2$@ (%3$d ms)", comment: ""),
                             "usbserial-0001", Device.iPhone.name, 15)
-        let actions = SettingsActions(status: { status },
-                                      apply: {}, forgetPairing: {}, resetDongle: {}, setHotKeyEnabled: { _ in })
+        let actions = SettingsActions(status: { _ in status },
+                                      apply: {}, forgetPairing: { _ in }, resetDongle: { _ in }, setHotKeyEnabled: { _ in })
         for (name, appearance) in [("settings-light", NSAppearance.Name.aqua), ("settings-dark", .darkAqua)] {
             let view = SettingsView(actions: actions)
-            try render(view, size: NSSize(width: 520, height: 1220), appearance: appearance,
+            // Assez haut pour les deux sections de dongle et tout le reste, sans rien couper.
+            try render(view, size: NSSize(width: 520, height: 1500), appearance: appearance,
                        to: dir.appendingPathComponent("\(name).png"))
         }
         print("==> Captures dans \(directory)")

@@ -8,6 +8,7 @@
 "Glisse : prêt, pousse le curseur au bord" = "Glisse: ready, push the cursor to the edge";
 "La souris est sur l'%1$@" = "The mouse is on the %1$@";
 "La souris est sur le Mac" = "The mouse is on the Mac";
+"%1$@ : %2$@" = "%1$@ : %2$@";
 "Sans Accessibilité, Glisse voit la souris mais ne peut pas la retenir" = "Without Accessibility, Glisse sees the mouse but cannot hold it";
 "Autoriser Glisse dans Accessibilité…" = "Allow Glisse in Accessibility…";
 "Revenir au Mac" = "Return to the Mac";
@@ -29,6 +30,8 @@
 "Impossible de modifier l'ouverture au démarrage" = "Couldn't change Open at Login";
 "Redémarrer le dongle" = "Restart the dongle";
 "Oublier l'appairage du dongle…" = "Forget the dongle pairing…";
+"Dongle de gauche" = "Left dongle";
+"Dongle de droite" = "Right dongle";
 "Quitter Glisse" = "Quit Glisse";
 
 /* Oublier l'appairage */
@@ -59,6 +62,8 @@
 "Si l'appareil ne trouve plus « Glisse » : le dongle redémarre et repart en annonce, sans perdre l'appairage." = "If the device can no longer find “Glisse”: the dongle restarts and starts advertising again without losing the pairing.";
 "Oublier l'appairage…" = "Forget the pairing…";
 "Efface les liens Bluetooth du dongle. Demande confirmation." = "Erases the dongle's Bluetooth links. Asks for confirmation.";
+"Appareil de gauche" = "Left device";
+"Appareil de droite" = "Right device";
 "Raccourci" = "Shortcut";
 "Passer sur l'appareil et revenir" = "Switch to the device and back";
 "Appuie sur la combinaison…" = "Press the key combination…";

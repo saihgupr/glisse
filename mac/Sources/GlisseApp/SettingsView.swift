@@ -2,20 +2,16 @@ import SwiftUI
 import GlisseCore
 
 /// La fenêtre des réglages. Les valeurs vivent dans UserDefaults (mêmes clés que `Preferences`) ; chaque
-/// changement est appliqué tout de suite au contrôleur.
+/// changement est appliqué tout de suite au contrôleur. Un dongle par côté du Mac : deux sections, chacune
+/// avec son port série, l'appareil posé de ce côté et la taille de son écran.
 struct SettingsView: View {
-    @AppStorage("edge") private var edge: String = Edge.right.rawValue
     @AppStorage("gain") private var gain: Double = 2.0
     @AppStorage("linearity") private var linearity: Double = 0.75
     @AppStorage("resistance") private var resistance: Double = 80
     @AppStorage("returnResistance") private var returnResistance: Double = 300
-    @AppStorage("phoneWidth") private var phoneWidth: Double = Preferences.shared.phoneSize.width
-    @AppStorage("phoneHeight") private var phoneHeight: Double = Preferences.shared.phoneSize.height
-    @AppStorage("device") private var device: String = Device.iPhone.rawValue
     @AppStorage("language") private var language: String = Language.system.rawValue
     @AppStorage("invertScroll") private var invertScroll: Bool = false
     @AppStorage("backButtonSendsBack") private var backButtonSendsBack: Bool = true
-    @AppStorage("portPath") private var portPath: String = ""
 
     let actions: SettingsActions
     @StateObject private var recorder = HotKeyRecorder()
@@ -23,19 +19,8 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Dongle") {
-                TimelineView(.periodic(from: .now, by: 2)) { _ in
-                    LabeledContent("État", value: actions.status())
-                }
-                TextField("Port série", text: $portPath, prompt: Text("détecté tout seul"))
-                    .help("Laisser vide pour prendre le premier port USB série trouvé.")
-                HStack {
-                    Button("Redémarrer le dongle", action: actions.resetDongle)
-                        .help("Si l'appareil ne trouve plus « Glisse » : le dongle redémarre et repart en annonce, sans perdre l'appairage.")
-                    Button("Oublier l'appairage…", action: actions.forgetPairing)
-                        .help("Efface les liens Bluetooth du dongle. Demande confirmation.")
-                }
-            }
+            DongleSection(slot: .left, actions: actions)
+            DongleSection(slot: .right, actions: actions)
 
             Section("Raccourci") {
                 HStack {
@@ -65,19 +50,9 @@ struct SettingsView: View {
                 }
             }
 
+            // Le bord est fixé par le côté : le dongle de gauche prend le bord gauche, celui de droite le droit.
+            // Seule la poussée nécessaire avant de passer reste réglable.
             Section("Position") {
-                Picker("Appareil", selection: $device) {
-                    Text("iPhone").tag(Device.iPhone.rawValue)
-                    Text("iPad").tag(Device.iPad.rawValue)
-                }
-                .pickerStyle(.segmented)
-                // Ce que l'option change vraiment : le bord du Mac que le curseur franchit. L'appareil,
-                // lui, se trouve de ce côté-là et reçoit le pointeur par son bord opposé.
-                Picker("Le curseur sort par", selection: $edge) {
-                    Text("le bord gauche").tag(Edge.left.rawValue)
-                    Text("le bord droit").tag(Edge.right.rawValue)
-                }
-                .pickerStyle(.segmented)
                 slider("Résistance au bord", value: $resistance, in: 0...300, step: 10,
                        format: "\(Int(resistance)) pt",
                        help: "Combien pousser contre le bord de l'écran avant de passer sur l'appareil.")
@@ -99,12 +74,6 @@ struct SettingsView: View {
                 slider("Résistance au retour", value: $returnResistance, in: 0...1500, step: 50,
                        format: "\(Int(returnResistance)) u",
                        help: "Combien pousser contre le bord côté Mac, sur l'appareil, avant de revenir. Absorbe l'écart entre le curseur estimé et le vrai.")
-                slider("Largeur de l'écran", value: $phoneWidth, in: 400...4000, step: 100,
-                       format: "\(Int(phoneWidth)) u",
-                       help: "Ce que le curseur parcourt d'un bord à l'autre, en unités de souris. Trop petit : on revient au Mac trop tôt.")
-                slider("Hauteur de l'écran", value: $phoneHeight, in: 800...8000, step: 100,
-                       format: "\(Int(phoneHeight)) u",
-                       help: "Même unité, pour la hauteur.")
             }
 
             Section {
@@ -132,17 +101,12 @@ struct SettingsView: View {
         .frame(width: 520)
         .onAppear { recorder.onRecordingChange = { actions.setHotKeyEnabled(!$0) } }
         .onDisappear { recorder.stop() }
-        .onChange(of: edge) { actions.apply() }
         .onChange(of: gain) { actions.apply() }
         .onChange(of: linearity) { actions.apply() }
         .onChange(of: resistance) { actions.apply() }
         .onChange(of: returnResistance) { actions.apply() }
-        .onChange(of: phoneWidth) { actions.apply() }
-        .onChange(of: phoneHeight) { actions.apply() }
-        .onChange(of: device) { applyDevicePreset() }
         .onChange(of: language) { (Language(rawValue: language) ?? .system).apply() }
         .onChange(of: invertScroll) { actions.apply() }
-        .onChange(of: portPath) { actions.apply() }
     }
 
     /// Ce qu'affiche le bouton du raccourci : la combinaison en place, ou la touche en cours d'enregistrement.
@@ -153,34 +117,96 @@ struct SettingsView: View {
         }
         return LocalizedStringKey(KeyLabel.display(hotKey))
     }
+}
+
+/// Un dongle, un côté du Mac : son état, son port, son appareil, la taille de son écran, et les deux
+/// commandes qui parlent directement à la carte. Chaque réglage est renvoyé au contrôleur tout de suite.
+private struct DongleSection: View {
+    let slot: GlisseCore.Edge
+    let actions: SettingsActions
+
+    @AppStorage private var portPath: String
+    @AppStorage private var device: String
+    @AppStorage private var width: Double
+    @AppStorage private var height: Double
+
+    init(slot: GlisseCore.Edge, actions: SettingsActions) {
+        self.slot = slot
+        self.actions = actions
+        // Les clés suivent le côté : leftPortPath, rightPortPath, et pareil pour l'appareil et les tailles.
+        // Les valeurs de départ viennent de `Preferences`, pour que la fenêtre montre exactement ce que le
+        // contrôleur utilise quand une clé manque encore.
+        let key = slot.rawValue
+        let size = Preferences.shared.phoneSize(for: slot)
+        _portPath = AppStorage(wrappedValue: "", "\(key)PortPath")
+        _device = AppStorage(wrappedValue: Preferences.shared.device(for: slot).rawValue, "\(key)Device")
+        _width = AppStorage(wrappedValue: Double(size.width), "\(key)PhoneWidth")
+        _height = AppStorage(wrappedValue: Double(size.height), "\(key)PhoneHeight")
+    }
+
+    var body: some View {
+        Section(title) {
+            TimelineView(.periodic(from: .now, by: 2)) { _ in
+                LabeledContent("État", value: actions.status(slot))
+            }
+            TextField("Port série", text: $portPath, prompt: Text("détecté tout seul"))
+                .help("Laisser vide pour prendre le premier port USB série trouvé.")
+                .onChange(of: portPath) { actions.apply() }
+            Picker("Appareil", selection: $device) {
+                Text("iPhone").tag(Device.iPhone.rawValue)
+                Text("iPad").tag(Device.iPad.rawValue)
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: device) { applyDevicePreset() }
+            slider("Largeur de l'écran", value: $width, in: 400...4000, step: 100,
+                   format: "\(Int(width)) u",
+                   help: "Ce que le curseur parcourt d'un bord à l'autre, en unités de souris. Trop petit : on revient au Mac trop tôt.")
+                .onChange(of: width) { actions.apply() }
+            slider("Hauteur de l'écran", value: $height, in: 800...8000, step: 100,
+                   format: "\(Int(height)) u",
+                   help: "Même unité, pour la hauteur.")
+                .onChange(of: height) { actions.apply() }
+            HStack {
+                Button("Redémarrer le dongle") { actions.resetDongle(slot) }
+                    .help("Si l'appareil ne trouve plus « Glisse » : le dongle redémarre et repart en annonce, sans perdre l'appairage.")
+                Button("Oublier l'appairage…") { actions.forgetPairing(slot) }
+                    .help("Efface les liens Bluetooth du dongle. Demande confirmation.")
+            }
+        }
+    }
+
+    private var title: LocalizedStringKey {
+        slot == .left ? "Appareil de gauche" : "Appareil de droite"
+    }
 
     /// Changer d'appareil remet la taille d'écran du modèle, puis l'applique tout de suite.
     private func applyDevicePreset() {
         guard let preset = Device(rawValue: device) else { return }
-        phoneWidth = preset.screenSize.width
-        phoneHeight = preset.screenSize.height
+        width = Double(preset.screenSize.width)
+        height = Double(preset.screenSize.height)
         actions.apply()
     }
+}
 
-    private func slider(_ title: LocalizedStringKey, value: Binding<Double>, in range: ClosedRange<Double>, step: Double, format: String, help: LocalizedStringKey) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title)
-                Spacer()
-                Text(format).monospacedDigit().foregroundStyle(.secondary)
-            }
-            Slider(value: value, in: range, step: step)
+/// Un curseur avec sa valeur affichée à droite et son aide.
+private func slider(_ title: LocalizedStringKey, value: Binding<Double>, in range: ClosedRange<Double>, step: Double, format: String, help: LocalizedStringKey) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(format).monospacedDigit().foregroundStyle(.secondary)
         }
-        .help(help)
+        Slider(value: value, in: range, step: step)
     }
+    .help(help)
 }
 
 /// Ce que la fenêtre peut demander à l'app.
 struct SettingsActions {
-    let status: () -> String
+    let status: (GlisseCore.Edge) -> String
     let apply: () -> Void
-    let forgetPairing: () -> Void
-    let resetDongle: () -> Void
+    let forgetPairing: (GlisseCore.Edge) -> Void
+    let resetDongle: (GlisseCore.Edge) -> Void
     let setHotKeyEnabled: (Bool) -> Void
 }
 

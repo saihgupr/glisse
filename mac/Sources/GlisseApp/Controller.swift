@@ -2,38 +2,68 @@ import AppKit
 import CoreGraphics
 import GlisseCore
 
-/// Où est la souris.
-enum Side: Equatable {
-    case mac
-    case phone
+/// Ce qui définit le curseur virtuel d'un bord : changer l'un de ces réglages en plein vol laisserait
+/// le curseur estimé sur l'ancienne géométrie. Sert d'empreinte pour ne reconstruire qu'à bon escient.
+private struct CursorFingerprint: Equatable {
+    var port: String
+    var device: Device
+    var size: CGSize
+    var gain: Double
+    var returnResistance: Double
 }
 
-/// Le chef d'orchestre : regarde le curseur, passe sur l'iPhone au bord, y envoie la souris, revient.
+/// Une cible : le dongle posé d'un côté du Mac, avec ses réglages, son curseur virtuel et son état Bluetooth.
+private final class Target {
+    let slot: Edge
+    let serial: SerialPort
+    var edgeGuard: EdgeGuard
+    var cursor: PhoneCursor
+    var response: Response
+    var dongle: (paired: Bool, connected: Bool)?
+    var intervalMs: Int?
+    /// Depuis quand le dongle se dit non relié en Bluetooth ; au-delà d'un délai, reset de la carte.
+    var disconnectedSince: Date?
+    /// Le vrai pointeur iOS est-il collé au bord côté Mac ? Oui juste après un retour par le bord ;
+    /// non au premier passage, après ⌃⌥⌘P ou une reconnexion du dongle : on l'y envoie alors d'une grande poussée.
+    var pointerAtMacSide = false
+    /// Ce avec quoi le curseur a été construit.
+    var cursorFingerprint: CursorFingerprint
+
+    init(slot: Edge, serial: SerialPort, edgeGuard: EdgeGuard, cursor: PhoneCursor,
+         response: Response, cursorFingerprint: CursorFingerprint) {
+        self.slot = slot
+        self.serial = serial
+        self.edgeGuard = edgeGuard
+        self.cursor = cursor
+        self.response = response
+        self.cursorFingerprint = cursorFingerprint
+    }
+}
+
+/// Le chef d'orchestre : regarde le curseur, passe sur l'appareil au bord, y envoie la souris, revient.
+/// Deux dongles possibles, un par bord ; un seul appareil actif à la fois.
 final class Controller {
-    private(set) var side: Side = .mac { didSet { if side != oldValue { onChange?() } } }
-    private(set) var dongle: (paired: Bool, connected: Bool)?
+    /// Le côté où est la souris ; nil quand elle est sur le Mac.
+    private(set) var activeSlot: Edge? { didSet { if activeSlot != oldValue { onChange?() } } }
+    /// Le dernier côté utilisé, pour le raccourci et le menu quand la souris est sur le Mac.
+    private(set) var lastActiveSlot: Edge = Preferences.shared.edge
     var onChange: (() -> Void)?
 
-    let serial: SerialPort
     private var tap: EventTap!
-    private var edgeGuard: EdgeGuard
-    private var cursor: PhoneCursor
-    private var response: Response
+    private var leftTarget: Target!
+    private var rightTarget: Target!
     private var buttons: MouseButtons = []
     /// Le bouton arrière est tenu et sert de ⌘[ : il ne doit pas partir comme un clic de souris.
     private var backChordDown = false
     /// Le relâchement programmé de ⌘[, pour qu'un appui reste un appui même si le bouton ne remonte pas.
     private var backReleaseWork: DispatchWorkItem?
     private var keyboard = KeyboardState()
-    private(set) var intervalMs: Int?
     /// L'écran et la hauteur où le curseur a quitté le Mac, pour le remettre au même endroit.
     private var exitDisplay: CGRect = .zero
     private let prefs = Preferences.shared
     private let shield = Shield()
-    /// Où le curseur du Mac est parqué pendant que la souris est sur l'iPhone.
+    /// Où le curseur du Mac est parqué pendant que la souris est sur un appareil.
     private var parked: CGPoint = .zero
-    /// Depuis quand le dongle se dit non relié en Bluetooth ; au-delà d'un délai, reset de la carte.
-    private var disconnectedSince: Date?
 
     /// Le raccourci qui bascule à la main (⌃⌥⌘P par défaut), réglable.
     private(set) var hotKey = Preferences.shared.hotKey
@@ -43,33 +73,46 @@ final class Controller {
     var isListening: Bool { tap.isRunning }
 
     init() {
-        serial = SerialPort(preferredPath: { Preferences.shared.portPath })
-        edgeGuard = EdgeGuard(edge: prefs.edge, resistance: prefs.resistance)
-        cursor = PhoneCursor(size: prefs.phoneSize, macSide: prefs.edge.opposite, gain: 1, returnResistance: prefs.returnResistance)
-        response = Response(gain: prefs.gain, linearity: prefs.linearity)
+        leftTarget = makeTarget(.left)
+        rightTarget = makeTarget(.right)
         // Pas de `self?.handle(…) ?? event` : le chaînage optionnel aplatit le nil qui veut dire « avaler »,
         // et l'événement passait. Un nil de handle doit rester un nil.
         tap = EventTap { [weak self] type, event in
             guard let self else { return event }
             return self.handle(type, event)
         }
-        serial.onLine = { [weak self] line in self?.received(line) }
-        serial.onStateChange = { [weak self] in
-            guard let self else { return }
-            // Port fermé, rouvert ou carte redémarrée par le chien de garde : l'état Bluetooth
-            // connu ne vaut plus rien, et si la souris est sur l'appareil elle revient sur le Mac.
-            self.dongle = nil
-            self.intervalMs = nil
-            self.disconnectedSince = nil
-            if self.side == .phone { self.returnToMac(yFraction: 0.5, pointerAtMacSide: false) }
-            self.phonePointerAtMacSide = false
-            self.onChange?()
-        }
     }
+
+    private func makeTarget(_ slot: Edge) -> Target {
+        let serial = SerialPort(
+            preferredPath: { Preferences.shared.portPath(for: slot) },
+            label: "io.snouzy.glisse.serial.\(slot.rawValue)")
+        serial.onLine = { [weak self] line in self?.received(line, from: slot) }
+        serial.onStateChange = { [weak self] in self?.serialStateChanged(slot) }
+        return Target(
+            slot: slot,
+            serial: serial,
+            edgeGuard: EdgeGuard(edge: slot, resistance: prefs.resistance),
+            cursor: PhoneCursor(size: prefs.phoneSize(for: slot), macSide: slot.opposite,
+                                gain: prefs.gain, returnResistance: prefs.returnResistance),
+            response: Response(gain: 1, linearity: prefs.linearity),
+            cursorFingerprint: fingerprint(for: slot))
+    }
+
+    private func target(_ slot: Edge) -> Target { slot == .left ? leftTarget : rightTarget }
+
+    private func fingerprint(for slot: Edge) -> CursorFingerprint {
+        CursorFingerprint(port: prefs.portPath(for: slot), device: prefs.device(for: slot),
+                          size: prefs.phoneSize(for: slot), gain: prefs.gain,
+                          returnResistance: prefs.returnResistance)
+    }
+
+    /// Le port série du dongle de ce côté.
+    func serial(for slot: Edge) -> SerialPort { target(slot).serial }
 
     func start() {
         CursorHider.allowHidingInBackground()
-        serial.start()
+        for slot in Edge.allCases { target(slot).serial.start() }
         // Pas de demande système au lancement : si l'Accessibilité manque, le panneau de
         // glisser-déposer s'affiche (voir AppDelegate) et le tap se créera quand elle arrivera.
         startTapWhenAllowed()
@@ -83,39 +126,73 @@ final class Controller {
 
     /// À rappeler quand un réglage change.
     func applyPreferences() {
-        let newEdge = prefs.edge
-        // Changer de côté pendant que la souris est sur l'appareil laisserait le curseur virtuel sur
-        // l'ancienne géométrie : on rentre d'abord, et le nouveau côté sert au passage suivant.
-        if side == .phone, newEdge != edgeGuard.edge {
-            returnToMac(yFraction: cursor.position.y / cursor.size.height, pointerAtMacSide: false)
+        for slot in Edge.allCases {
+            let target = target(slot)
+            target.edgeGuard = EdgeGuard(edge: slot, resistance: prefs.resistance)
+            target.response = Response(gain: 1, linearity: prefs.linearity)
         }
-        edgeGuard = EdgeGuard(edge: newEdge, resistance: prefs.resistance)
-        response = Response(gain: prefs.gain, linearity: prefs.linearity)
         hotKey = prefs.hotKey
-        // Changer la taille ou le côté en plein vol perdrait la position estimée : on ne remplace le curseur
-        // virtuel que sur le Mac.
-        if side == .mac {
-            cursor = PhoneCursor(size: prefs.phoneSize, macSide: prefs.edge.opposite, gain: 1, returnResistance: prefs.returnResistance)
-        }
-    }
 
-    /// Redémarre le dongle : quand il se croit encore relié à un iPhone qui l'a oublié, par exemple.
-    func resetDongle() {
-        if side == .phone { returnToMac(yFraction: 0.5, pointerAtMacSide: false) }
-        phonePointerAtMacSide = false
-        dongle = nil
-        intervalMs = nil
-        serial.resetBoard()
+        // Changer la taille, le côté ou le gain en plein vol perdrait la position estimée : on ne remplace
+        // le curseur virtuel que s'il a changé, et on rentre d'abord si la souris est sur cet appareil.
+        let changed = Edge.allCases.filter { fingerprint(for: $0) != target($0).cursorFingerprint }
+        if let active = activeSlot, changed.contains(active) {
+            let target = target(active)
+            returnToMac(yFraction: target.cursor.position.y / target.cursor.size.height, pointerAtMacSide: false)
+        }
+        for slot in changed {
+            let target = target(slot)
+            target.cursor = PhoneCursor(size: prefs.phoneSize(for: slot), macSide: slot.opposite,
+                                        gain: prefs.gain, returnResistance: prefs.returnResistance)
+            target.cursorFingerprint = fingerprint(for: slot)
+            target.edgeGuard.reset()
+        }
+
+        // Port choisi à la main : un dongle ouvert sur l'ancien chemin le ferme, et la boucle de
+        // reconnexion le rouvrira sur le nouveau, qu'elle relit à chaque tentative.
+        for slot in Edge.allCases {
+            let target = target(slot)
+            let wanted = prefs.portPath(for: slot)
+            if !wanted.isEmpty, target.serial.isOpen, target.serial.path != wanted {
+                target.serial.close()
+            }
+        }
         onChange?()
     }
 
-    var statusText: String {
-        let device = prefs.device.name
-        guard serial.isOpen, let path = serial.path else { return NSLocalizedString("Dongle absent", comment: "") }
+    /// Redémarre le dongle : quand il se croit encore relié à un appareil qui l'a oublié, par exemple.
+    func resetDongle(for slot: Edge) {
+        let target = target(slot)
+        if activeSlot == slot { returnToMac(yFraction: 0.5, pointerAtMacSide: false) }
+        target.pointerAtMacSide = false
+        target.dongle = nil
+        target.intervalMs = nil
+        target.disconnectedSince = nil
+        target.serial.resetBoard()
+        onChange?()
+    }
+
+    /// Efface les liens Bluetooth de ce dongle : l'appareil devra oublier « Glisse » et se réappairer.
+    func forgetPairing(for slot: Edge) {
+        let target = target(slot)
+        if activeSlot == slot { returnToMac(yFraction: 0.5, pointerAtMacSide: false) }
+        target.pointerAtMacSide = false
+        target.serial.write(Wire.forgetPairing)
+        onChange?()
+    }
+
+    func statusText(for slot: Edge) -> String {
+        let target = target(slot)
+        let device = prefs.device(for: slot).name
+        guard target.serial.isOpen, let path = target.serial.path else {
+            return NSLocalizedString("Dongle absent", comment: "")
+        }
         let name = (path as NSString).lastPathComponent
-        guard let dongle else { return String(format: NSLocalizedString("Dongle sur %1$@, en attente", comment: ""), name) }
+        guard let dongle = target.dongle else {
+            return String(format: NSLocalizedString("Dongle sur %1$@, en attente", comment: ""), name)
+        }
         if dongle.paired {
-            if let intervalMs {
+            if let intervalMs = target.intervalMs {
                 return String(format: NSLocalizedString("Dongle sur %1$@, relié à l'%2$@ (%3$d ms)", comment: ""), name, device, intervalMs)
             }
             return String(format: NSLocalizedString("Dongle sur %1$@, relié à l'%2$@", comment: ""), name, device)
@@ -126,19 +203,25 @@ final class Controller {
         return String(format: NSLocalizedString("Dongle sur %1$@, %2$@ non relié", comment: ""), name, device)
     }
 
-    var canCross: Bool { serial.isOpen && (dongle?.paired ?? false) }
+    func canCross(_ slot: Edge) -> Bool {
+        let target = target(slot)
+        return target.serial.isOpen && (target.dongle?.paired ?? false)
+    }
 
     func toggle() {
-        switch side {
-        case .mac:
-            guard canCross else { NSSound.beep(); return }
-            let location = CGEvent(source: nil)?.location ?? .zero
-            let display = Displays.bounds(containing: location) ?? Displays.main
-            // Parti par le raccourci : le curseur reste où il était, et il y sera au retour.
-            enterPhone(from: display, yFraction: (location.y - display.minY) / display.height, parkAt: location)
-        case .phone:
-            returnToMac(yFraction: cursor.position.y / cursor.size.height, pointerAtMacSide: false, at: parked)
+        if let slot = activeSlot {
+            let target = target(slot)
+            returnToMac(yFraction: target.cursor.position.y / target.cursor.size.height,
+                        pointerAtMacSide: false, at: parked)
+            return
         }
+        let slot: Edge? = canCross(lastActiveSlot) ? lastActiveSlot
+            : (canCross(lastActiveSlot.opposite) ? lastActiveSlot.opposite : nil)
+        guard let slot else { NSSound.beep(); return }
+        let location = CGEvent(source: nil)?.location ?? .zero
+        let display = Displays.bounds(containing: location) ?? Displays.main
+        // Parti par le raccourci : le curseur reste où il était, et il y sera au retour.
+        enter(slot, from: display, yFraction: (location.y - display.minY) / display.height, parkAt: location)
     }
 
     // MARK: - Événements
@@ -151,10 +234,10 @@ final class Controller {
                 DispatchQueue.main.async { self.toggle() }
                 return nil
             }
-            guard side == .phone else { return event }
-            // Le clavier suit la souris : tant qu'elle est sur l'iPhone, les touches y vont.
+            guard let slot = activeSlot else { return event }
+            // Le clavier suit la souris : tant qu'elle est sur l'appareil, les touches y vont.
             if type == .keyDown, code == 33, flags.contains(.maskCommand) {
-                log.notice("⌘[ reçu du clavier du Mac, renvoyé à l'iPhone")
+                log.notice("⌘[ reçu du clavier du Mac, renvoyé à l'appareil")
             }
             let lineToSend: String?
             switch type {
@@ -162,31 +245,38 @@ final class Controller {
             case .keyUp: lineToSend = keyboard.release(macKeyCode: code, flags: flags)
             default: lineToSend = keyboard.flags(flags)
             }
-            if let lineToSend { serial.write(lineToSend) }
+            if let lineToSend { target(slot).serial.write(lineToSend) }
             return nil
         }
-        switch side {
-        case .mac: return watchEdge(type, event)
-        case .phone: return forward(type, event)
-        }
+        if let slot = activeSlot { return forward(slot, type, event) }
+        return watchEdge(type, event)
     }
 
+    /// Sur le Mac : chaque bord a sa garde, évaluée sur le même mouvement. Chacune ne se déclenche que
+    /// si le curseur est collé à SON bord et pousse vers l'extérieur.
     private func watchEdge(_ type: CGEventType, _ event: CGEvent) -> CGEvent? {
-        guard type == .mouseMoved, canCross else { return event }
+        guard type == .mouseMoved else { return event }
         let location = event.location
         guard let display = Displays.bounds(containing: location) else { return event }
-        // Un autre écran de ce côté : le curseur y passe, ce n'est pas le bord du Mac.
-        let beyond = CGPoint(x: prefs.edge == .right ? display.maxX + 1 : display.minX - 2, y: location.y)
-        if Displays.bounds(containing: beyond) != nil { edgeGuard.reset(); return event }
         let dx = Double(event.getIntegerValueField(.mouseEventDeltaX))
-        if edgeGuard.push(at: location, dx: dx, in: display) {
-            enterPhone(from: display, yFraction: (location.y - display.minY) / display.height)
-            return nil
+        for slot in Edge.allCases {
+            guard canCross(slot) else { continue }
+            // Un autre écran de ce côté : le curseur y passe, ce n'est pas le bord du Mac.
+            let beyond = CGPoint(x: slot == .right ? display.maxX + 1 : display.minX - 2, y: location.y)
+            if Displays.bounds(containing: beyond) != nil {
+                target(slot).edgeGuard.reset()
+                continue
+            }
+            if target(slot).edgeGuard.push(at: location, dx: dx, in: display) {
+                enter(slot, from: display, yFraction: (location.y - display.minY) / display.height)
+                return nil
+            }
         }
         return event
     }
 
-    private func forward(_ type: CGEventType, _ event: CGEvent) -> CGEvent? {
+    private func forward(_ slot: Edge, _ type: CGEventType, _ event: CGEvent) -> CGEvent? {
+        let target = target(slot)
         // La dissociation souris/curseur ne tient pas pour une app en arrière-plan : on re-parque le curseur
         // à chaque événement, comme Synergy. Les deltas de l'événement, eux, restent ceux de la souris.
         if event.location != parked { CGWarpMouseCursorPosition(parked) }
@@ -194,10 +284,10 @@ final class Controller {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             let raw = CGVector(dx: Double(event.getIntegerValueField(.mouseEventDeltaX)),
                                dy: Double(event.getIntegerValueField(.mouseEventDeltaY)))
-            let shaped = response.apply(dx: raw.dx, dy: raw.dy)
-            switch cursor.move(dx: shaped.dx, dy: shaped.dy) {
+            let shaped = target.response.apply(dx: raw.dx, dy: raw.dy)
+            switch target.cursor.move(dx: shaped.dx, dy: shaped.dy) {
             case .moved(let ux, let uy):
-                if ux != 0 || uy != 0 { serial.write(Wire.move(dx: ux, dy: uy)) }
+                if ux != 0 || uy != 0 { target.serial.write(Wire.move(dx: ux, dy: uy)) }
             case .returnedToMac(let y):
                 DispatchQueue.main.async { self.returnToMac(yFraction: y) }
             }
@@ -207,7 +297,7 @@ final class Controller {
                 guard !backChordDown else { return nil }
                 backChordDown = true
                 log.notice("bouton arrière → ⌘[")
-                serial.write(Wire.back)
+                target.serial.write(Wire.back)
                 let release = DispatchWorkItem { [weak self] in self?.releaseBackChord() }
                 backReleaseWork = release
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: release)
@@ -215,7 +305,7 @@ final class Controller {
             }
             if let b = MouseButtons(macButton: event.getIntegerValueField(.mouseEventButtonNumber)) {
                 buttons.insert(b)
-                serial.write(Wire.buttons(buttons))
+                target.serial.write(Wire.buttons(buttons))
             }
         case .leftMouseUp, .rightMouseUp, .otherMouseUp:
             if event.getIntegerValueField(.mouseEventButtonNumber) == 3, backChordDown {
@@ -224,13 +314,13 @@ final class Controller {
             }
             if let b = MouseButtons(macButton: event.getIntegerValueField(.mouseEventButtonNumber)) {
                 buttons.remove(b)
-                serial.write(Wire.buttons(buttons))
+                target.serial.write(Wire.buttons(buttons))
             }
         case .scrollWheel:
             var dz = Int(event.getIntegerValueField(.scrollWheelEventDeltaAxis1))
             var dh = Int(event.getIntegerValueField(.scrollWheelEventDeltaAxis2))
             if prefs.invertScroll { dz = -dz; dh = -dh }
-            if dz != 0 || dh != 0 { serial.write(Wire.scroll(dz: dz, dh: dh)) }
+            if dz != 0 || dh != 0 { target.serial.write(Wire.scroll(dz: dz, dh: dh)) }
         default:
             return event
         }
@@ -243,29 +333,28 @@ final class Controller {
         backChordDown = false
         backReleaseWork?.cancel()
         backReleaseWork = nil
-        serial.write(Wire.backRelease)
+        if let slot = activeSlot { target(slot).serial.write(Wire.backRelease) }
     }
 
     // MARK: - Passages
 
-    /// Le vrai pointeur iOS est-il collé au bord côté Mac ? Oui juste après un retour par le bord ; non au
-    /// premier passage, après ⌃⌥⌘P ou une reconnexion du dongle : on l'y envoie alors d'une grande poussée.
-    private var phonePointerAtMacSide = false
-
-    private func enterPhone(from display: CGRect, yFraction: Double, parkAt: CGPoint? = nil) {
+    private func enter(_ slot: Edge, from display: CGRect, yFraction: Double, parkAt: CGPoint? = nil) {
+        let target = target(slot)
         exitDisplay = display
-        side = .phone
+        activeSlot = slot
+        lastActiveSlot = slot
         buttons = []
-        cursor.enter(yFraction: yFraction)
-        log.notice("→ iPhone, hauteur \(yFraction, format: .fixed(precision: 2))")
-        if !phonePointerAtMacSide {
-            serial.write(Wire.move(dx: prefs.edge == .right ? -4000 : 4000, dy: 0))
-            phonePointerAtMacSide = true
+        target.cursor.enter(yFraction: yFraction)
+        let device = prefs.device(for: slot).name
+        log.notice("→ \(device, privacy: .public), hauteur \(yFraction, format: .fixed(precision: 2))")
+        if !target.pointerAtMacSide {
+            target.serial.write(Wire.move(dx: slot == .right ? -4000 : 4000, dy: 0))
+            target.pointerAtMacSide = true
         }
         // Le curseur du Mac ne bouge plus, les deltas continuent d'arriver.
         CGAssociateMouseAndMouseCursorPosition(0)
         CursorHider.hide()
-        let x = prefs.edge == .right ? display.maxX - 1 : display.minX
+        let x = slot == .right ? display.maxX - 1 : display.minX
         parked = parkAt ?? CGPoint(x: x, y: display.minY + yFraction * display.height)
         CGWarpMouseCursorPosition(parked)
         shield.show(around: parked)
@@ -273,19 +362,20 @@ final class Controller {
 
     /// `at` : où remettre le curseur du Mac ; sinon au bord, à la hauteur `yFraction`.
     private func returnToMac(yFraction: Double, pointerAtMacSide: Bool = true, at point: CGPoint? = nil) {
-        guard side == .phone else { return }
+        guard let slot = activeSlot else { return }
+        let target = target(slot)
         log.notice("→ Mac, hauteur \(yFraction, format: .fixed(precision: 2)), pointeur iOS au bord : \(pointerAtMacSide)")
-        phonePointerAtMacSide = pointerAtMacSide
-        serial.write(Wire.release)
+        target.pointerAtMacSide = pointerAtMacSide
+        target.serial.write(Wire.release)
         buttons = []
         backChordDown = false
         backReleaseWork?.cancel()
         backReleaseWork = nil
         _ = keyboard.releaseAll()
-        side = .mac
-        edgeGuard.reset()
+        activeSlot = nil
+        target.edgeGuard.reset()
         let display = exitDisplay == .zero ? Displays.main : exitDisplay
-        let x = prefs.edge == .right ? display.maxX - 2 : display.minX + 1
+        let x = slot == .right ? display.maxX - 2 : display.minX + 1
         let y = display.minY + min(max(yFraction, 0), 1) * (display.height - 1)
         CGWarpMouseCursorPosition(point ?? CGPoint(x: x, y: y))
         CGAssociateMouseAndMouseCursorPosition(1)
@@ -293,31 +383,46 @@ final class Controller {
         shield.hide()
     }
 
-    private func received(_ line: String) {
+    // MARK: - Dongle
+
+    /// Le port d'un dongle a été fermé, rouvert ou sa carte redémarrée : l'état Bluetooth connu de ce
+    /// côté ne vaut plus rien, et si la souris y est, elle revient sur le Mac. L'autre dongle n'est pas touché.
+    private func serialStateChanged(_ slot: Edge) {
+        let target = target(slot)
+        target.dongle = nil
+        target.intervalMs = nil
+        target.disconnectedSince = nil
+        if activeSlot == slot { returnToMac(yFraction: 0.5, pointerAtMacSide: false) }
+        target.pointerAtMacSide = false
+        onChange?()
+    }
+
+    private func received(_ line: String, from slot: Edge) {
+        let target = target(slot)
         switch Wire.parse(line) {
         case .status(let paired, let connected):
-            dongle = (paired, connected)
-            intervalMs = Wire.interval(in: line)
+            target.dongle = (paired, connected)
+            target.intervalMs = Wire.interval(in: line)
             if connected {
-                disconnectedSince = nil
-            } else if let since = disconnectedSince {
+                target.disconnectedSince = nil
+            } else if let since = target.disconnectedSince {
                 // Non relié depuis longtemps : si l'iPad dort ou est éteint, rien à perdre ;
                 // si le dongle a raté la reprise de l'annonce Bluetooth après une coupure
                 // (l'iPad ne le reverra jamais, il fallait débrancher), le reset la relance.
                 // Les liens Bluetooth sont gardés, et un appareil absent se reconnectera.
                 if Date().timeIntervalSince(since) >= 120 {
                     log.notice("dongle non relié depuis longtemps : reset, au cas où l'annonce serait coincée")
-                    serial.resetBoard()
-                    disconnectedSince = Date()
+                    target.serial.resetBoard()
+                    target.disconnectedSince = Date()
                 }
             } else {
-                disconnectedSince = Date()
+                target.disconnectedSince = Date()
             }
         case .paired(let paired):
-            dongle = (paired, paired || (dongle?.connected ?? false))
+            target.dongle = (paired, paired || (target.dongle?.connected ?? false))
             if !paired {
-                if side == .phone { returnToMac(yFraction: 0.5, pointerAtMacSide: false) }
-                phonePointerAtMacSide = false
+                if activeSlot == slot { returnToMac(yFraction: 0.5, pointerAtMacSide: false) }
+                target.pointerAtMacSide = false
             }
         case nil:
             return

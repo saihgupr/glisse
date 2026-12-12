@@ -82,4 +82,36 @@ struct PhoneCursorTests {
         #expect(c.position == CGPoint(x: 0, y: 100))
         #expect(c.move(dx: -2, dy: -15) == .moved(dx: -2, dy: -15))
     }
+
+    @Test func twoCursorsOnBothSidesMoveIndependently() {
+        // L'iPhone à gauche du Mac : son bord Mac est à droite. L'iPad à droite : son bord Mac est à gauche.
+        var phone = PhoneCursor(size: CGSize(width: 1200, height: 2600), macSide: .right, gain: 1, returnResistance: 0)
+        var pad = PhoneCursor(size: CGSize(width: 1640, height: 2360), macSide: .left, gain: 1, returnResistance: 0)
+
+        phone.enter(yFraction: 0.5)
+        pad.enter(yFraction: 0.25)
+        #expect(phone.position == CGPoint(x: 1199, y: 1300))
+        #expect(pad.position == CGPoint(x: 0, y: 590))
+
+        // Appels entrelacés : chaque mouvement ne touche que son propre curseur.
+        #expect(phone.move(dx: -10, dy: 5) == .moved(dx: -10, dy: 5))
+        #expect(pad.move(dx: 10, dy: -5) == .moved(dx: 10, dy: -5))
+        #expect(phone.position == CGPoint(x: 1189, y: 1305))
+        #expect(pad.position == CGPoint(x: 10, y: 585))
+
+        // L'iPhone sort par son côté Mac (à droite), sans déplacer l'iPad.
+        #expect(phone.move(dx: 20, dy: 0) == .returnedToMac(yFraction: 1305.0 / 2600))
+        #expect(phone.position == CGPoint(x: 1199, y: 1305))
+        #expect(pad.position == CGPoint(x: 10, y: 585))
+
+        // L'iPad sort à son tour par son côté Mac (à gauche), avec sa propre hauteur.
+        #expect(pad.move(dx: -20, dy: 0) == .returnedToMac(yFraction: 585.0 / 2360))
+        #expect(pad.position == CGPoint(x: 0, y: 585))
+        #expect(phone.position == CGPoint(x: 1199, y: 1305))
+
+        // Rentrer sur l'un ne replace pas la position estimée de l'autre.
+        phone.enter(yFraction: 0)
+        #expect(phone.position == CGPoint(x: 1199, y: 0))
+        #expect(pad.position == CGPoint(x: 0, y: 585))
+    }
 }
