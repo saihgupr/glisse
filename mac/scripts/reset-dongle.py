@@ -7,6 +7,7 @@ cannot reach it — it worked for days this way until a USB bus reset revived it
 
 A USB bus reset is the polite, software version of unplugging/replugging: the Mac drops
 the device, the device re-enumerates, and the chip restarts. Pairings are kept.
+With two dongles plugged in, both are reset (whichever is wedged comes back).
 
 Usage:
     python3 mac/scripts/reset-dongle.py
@@ -61,6 +62,9 @@ def main():
     lib.libusb_get_device_list.restype = ctypes.c_int
     lib.libusb_get_device_descriptor.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.libusb_open.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    lib.libusb_get_string_descriptor_ascii.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint8, ctypes.c_char_p, ctypes.c_int]
+    lib.libusb_get_string_descriptor_ascii.restype = ctypes.c_int
     lib.libusb_reset_device.argtypes = [ctypes.c_void_p]
     lib.libusb_close.argtypes = [ctypes.c_void_p]
     lib.libusb_free_device_list.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
@@ -76,7 +80,16 @@ def main():
 
     devices = ctypes.POINTER(ctypes.c_void_p)()
     count = lib.libusb_get_device_list(None, ctypes.byref(devices))
-    handle = None
+
+    def serial_of(handle, descriptor):
+        buffer = ctypes.create_string_buffer(64)
+        length = lib.libusb_get_string_descriptor_ascii(
+            handle, descriptor.iSerialNumber, buffer, len(buffer))
+        return buffer.value.decode() if length > 0 else "serial unknown"
+
+    # Every matching dongle, not just the first: with two dongles plugged in,
+    # the wedged one is not necessarily the first one enumerated.
+    handles = []
     for i in range(count):
         descriptor = DeviceDescriptor()
         lib.libusb_get_device_descriptor(devices[i], ctypes.byref(descriptor))
@@ -84,28 +97,33 @@ def main():
             candidate = ctypes.c_void_p()
             result = lib.libusb_open(devices[i], ctypes.byref(candidate))
             if result == 0:
-                handle = candidate
+                handles.append((candidate, serial_of(candidate, descriptor)))
             else:
-                print(f"Found the dongle but could not open it ({error_name(result)}).")
+                print(f"Found a dongle but could not open it ({error_name(result)}).")
                 print("Quit Glisse (menu bar icon → Quit Glisse), then run this again.")
-            break
     lib.libusb_free_device_list(devices, 1)
 
-    if handle is None:
+    if not handles:
         print("No Glisse dongle found. Is it plugged into this Mac?")
         return 1
 
-    print("Dongle found. Resetting its USB connection…")
-    result = lib.libusb_reset_device(handle)
-    lib.libusb_close(handle)
+    reset_ok = 0
+    for handle, serial in handles:
+        print(f"Resetting dongle {serial}…")
+        result = lib.libusb_reset_device(handle)
+        lib.libusb_close(handle)
+        if result == 0:
+            reset_ok += 1
+        else:
+            print(f"  failed ({error_name(result)})")
     lib.libusb_exit(None)
-    if result < 0:
-        print(f"Reset failed ({error_name(result)}). Last resort: unplug the dongle, "
-              "wait 5 seconds, plug it back in.")
+    if reset_ok == 0:
+        print("Reset failed for every dongle. Last resort: unplug them, "
+              "wait 5 seconds, plug them back in.")
         return 1
 
     print("Done. Wait about 10 seconds, then check the Glisse menu — "
-          "it should show the dongle connected by itself.")
+          "it should show the dongles connected by themselves.")
     time.sleep(2)
     return 0
 
