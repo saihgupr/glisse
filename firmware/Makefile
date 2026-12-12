@@ -4,6 +4,7 @@
 #   make upload     compile et flashe (PORT détecté, ou PORT=/dev/cu.xxx)
 #   make monitor    moniteur série
 #   make BOARD=s3   ESP32-S3 (USB natif), BOARD=c3 pour un ESP32-C3, BOARD=classic pour un ESP32 WROOM
+#   NAME="Glisse iPad"  nom Bluetooth du dongle (défaut : Glisse) — un nom par appareil :
 #
 # Prérequis (une fois) :
 #   arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
@@ -11,6 +12,7 @@
 #   arduino-cli lib install NimBLE-Arduino
 
 BOARD ?= classic
+NAME ?= Glisse
 SKETCH := glisse
 BUILD := build/$(BOARD)
 
@@ -31,6 +33,7 @@ PORT ?= $(shell ls /dev/cu.usbserial* /dev/cu.SLAB_USBtoUART* /dev/cu.usbmodem* 
 all: compile
 
 compile:
+	@printf '#define GLISSE_BLE_NAME "%s"\n' "$(NAME)" > $(SKETCH)/build-name.h
 	arduino-cli compile --fqbn "$(FQBN)" --build-path "$(BUILD)" --warnings default $(SKETCH)
 
 upload: compile
@@ -42,4 +45,4 @@ monitor:
 	arduino-cli monitor --port "$(PORT)" --config baudrate=115200
 
 clean:
-	rm -rf build
+	rm -rf build $(SKETCH)/build-name.h

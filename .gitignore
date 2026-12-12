@@ -2,4 +2,5 @@ mac/.build/
 mac/.swiftpm/
 mac/build/
 firmware/build/
+firmware/glisse/build-name.h
 .DS_Store

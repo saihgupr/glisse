@@ -17,6 +17,14 @@
 #include <esp_idf_version.h>
 #include <esp_task_wdt.h>
 
+// Nom Bluetooth annoncé. Le Makefile le génère dans build-name.h
+// (make upload NAME="Glisse iPad") ; sans génération, défaut : « Glisse ».
+#if __has_include("build-name.h")
+#include "build-name.h"
+#else
+#define GLISSE_BLE_NAME "Glisse"
+#endif
+
 static const char *VERSION = "0.3.2";
 static const uint32_t BAUD = 115200;
 static const uint8_t REPORT_MOUSE = 1;
@@ -232,7 +240,7 @@ void setup() {
   esp_task_wdt_init(5000, true);
 #endif
   esp_task_wdt_add(NULL);
-  NimBLEDevice::init("Glisse");
+  NimBLEDevice::init(GLISSE_BLE_NAME);
   NimBLEDevice::setPower(9);
   NimBLEDevice::setSecurityAuth(true, false, true);  // lien chiffré et mémorisé, sans code
   NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
@@ -256,8 +264,8 @@ void setup() {
   // Le nom doit être dans l'annonce elle-même, pas seulement dans la réponse de scan : un appareil
   // jamais appairé (un iPad) peut se contenter d'écouter les annonces et ne jamais demander de
   // réponse de scan ; il ne liste alors qu'un appareil sans nom. L'annonce a la place : drapeaux (3)
-  // + apparence (4) + UUID HID 16 bits (4) + nom (8) = 19 octets sur 31. Pas besoin de réponse de scan.
-  adv->setName("Glisse");
+  // + apparence (4) + UUID HID 16 bits (4) + nom — « Glisse iPhone » compris, ça reste sous les 31 octets.
+  adv->setName(GLISSE_BLE_NAME);
   // 20 ms : l'intervalle que recommande Apple pour être découvert et reconnecté de façon fiable.
   // À l'intervalle par défaut (~300 ms), iOS rate souvent sa fenêtre de scan et ne se reconnecte pas
   // tout seul après une coupure. Le dongle est alimenté par l'USB, la consommation n'importe pas.
