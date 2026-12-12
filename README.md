@@ -128,6 +128,7 @@ Menu › **Settings…** (⌘,). Every change applies immediately.
 | **Device** | iPhone or iPad. Sets the starting screen size for the pointer; fine-tune it with the width and height sliders. |
 | **Cursor edge** | Which edge of the Mac the cursor leaves from. Left means the device sits on the left and the pointer enters it from its right side. Also in the menu bar under **Cursor edge**. |
 | **Edge resistance** | How hard to push against the edge before crossing, so you don't fall onto the iPhone by accident. |
+| **Blocked apps** | Apps the cursor never leaves from, so a game can't drop you on the iPhone with a big mouse swing: **Add an app…**, pick it, remove it with the trash button. The shortcut still switches by hand. |
 | **Speed** | Mouse units sent to the iPhone per point moved on the Mac. |
 | **Linearity** | At 1 the motion is proportional. Below, small moves are amplified and big ones held back, to compensate for the acceleration iOS adds on top of macOS's. 0.75 by default. |
 | **Invert scroll** | For the wheel direction you expect on the phone. |
@@ -215,7 +216,7 @@ over Bluetooth.
 Glisse fait passer la souris et le clavier du Mac sur l'iPhone (ou l'iPad) posé à côté, comme Universal Control le
 fait avec un iPad. Pousse le curseur contre le bord de l'écran, à droite ou à gauche : il continue sur l'appareil,
 avec les clics, la molette, les boutons latéraux et le clavier. Ramène-le par le même bord, ou avec le raccourci
-(⌃⌥⌘P par défaut).
+(⌃⌥⌘P par défaut). Depuis une app bloquée dans les Réglages (un jeu, par exemple), le bord ne mène nulle part ; le raccourci passe quand même.
 
 Rien à installer sur l'iPhone : une carte ESP32 à 5 € branchée en USB au Mac se fait passer pour une souris et un
 clavier Bluetooth (AssistiveTouch), et une app dans la barre des menus lui envoie la vraie souris quand le curseur

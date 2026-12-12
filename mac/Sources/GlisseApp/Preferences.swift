@@ -94,6 +94,13 @@ final class Preferences {
         set { defaults.set(newValue, forKey: "backButtonSendsBack") }
     }
 
+    /// Les apps bloquées au bord : depuis elles, le curseur ne passe pas sur l'appareil
+    /// en poussant le bord de l'écran (un jeu, par exemple). Le raccourci passe quand même.
+    var blockedApps: BlockedApps {
+        get { BlockedApps(defaults.stringArray(forKey: "blockedBundleIDs") ?? []) }
+        set { defaults.set(newValue.bundleIDs, forKey: "blockedBundleIDs") }
+    }
+
     /// Le raccourci qui bascule la souris entre le Mac et l'iPhone.
     var hotKey: HotKey {
         get {

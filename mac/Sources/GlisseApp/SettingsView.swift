@@ -1,4 +1,6 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import GlisseCore
 
 /// La fenêtre des réglages. Les valeurs vivent dans UserDefaults (mêmes clés que `Preferences`) ; chaque
@@ -16,6 +18,7 @@ struct SettingsView: View {
     let actions: SettingsActions
     @StateObject private var recorder = HotKeyRecorder()
     @State private var hotKey = Preferences.shared.hotKey
+    @State private var blockedIDs = Preferences.shared.blockedApps.bundleIDs
 
     var body: some View {
         Form {
@@ -56,6 +59,36 @@ struct SettingsView: View {
                 slider("Résistance au bord", value: $resistance, in: 0...300, step: 10,
                        format: "\(Int(resistance)) pt",
                        help: "Combien pousser contre le bord de l'écran avant de passer sur l'appareil.")
+            }
+
+            Section("Apps bloquées") {
+                Text("Le curseur ne passe pas à l'appareil depuis ces apps, par exemple un jeu. Le raccourci de passage, lui, passe quand même.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                if blockedIDs.isEmpty {
+                    Text("Aucune app bloquée.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(blockedIDs, id: \.self) { bundleID in
+                        HStack {
+                            if let icon = appIcon(for: bundleID) {
+                                Image(nsImage: icon)
+                                    .resizable()
+                                    .frame(width: 20, height: 20)
+                            }
+                            Text(appName(for: bundleID))
+                            Text(bundleID)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button { removeBlocked(bundleID) } label: {
+                                Image(systemName: "trash")
+                            }
+                            .help("Retirer cette app de la liste")
+                        }
+                    }
+                }
+                Button("Ajouter une app…") { addBlockedApp() }
             }
 
             Section("Souris sur l'appareil") {
@@ -116,6 +149,53 @@ struct SettingsView: View {
             return LocalizedStringKey(HotKey(keyCode: 0, flags: recorder.pendingModifiers).modifierSymbols + "…")
         }
         return LocalizedStringKey(KeyLabel.display(hotKey))
+    }
+
+    // MARK: - Apps bloquées
+
+    /// Le nom d'une app bloquée à partir de son identifiant, ou l'identifiant lui-même si
+    /// l'app n'est plus là (désinstallée, déplacée) : la ligne reste lisible et retirable.
+    private func appName(for bundleID: String) -> String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID),
+              let bundle = Bundle(url: url) else { return bundleID }
+        for key in ["CFBundleDisplayName", "CFBundleName"] {
+            if let name = bundle.object(forInfoDictionaryKey: key) as? String, !name.isEmpty { return name }
+        }
+        return url.deletingPathExtension().lastPathComponent
+    }
+
+    private func appIcon(for bundleID: String) -> NSImage? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+            .map { NSWorkspace.shared.icon(forFile: $0.path) }
+    }
+
+    /// Choisir une app dans le Finder : son identifiant est ce que le contrôleur comparera
+    /// à l'app au premier plan. Glisse elle-même est refusée : se bloquer n'aurait aucun sens.
+    private func addBlockedApp() {
+        let panel = NSOpenPanel()
+        panel.title = NSLocalizedString("Choisir une app à bloquer", comment: "")
+        panel.prompt = NSLocalizedString("Bloquer", comment: "")
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard panel.runModal() == .OK, let url = panel.url,
+              let bundleID = Bundle(url: url)?.bundleIdentifier,
+              bundleID != Bundle.main.bundleIdentifier else { return }
+        var blocked = Preferences.shared.blockedApps
+        guard blocked.add(bundleID) else { return }
+        Preferences.shared.blockedApps = blocked
+        blockedIDs = blocked.bundleIDs
+        actions.apply()
+    }
+
+    private func removeBlocked(_ bundleID: String) {
+        var blocked = Preferences.shared.blockedApps
+        blocked.remove(bundleID)
+        Preferences.shared.blockedApps = blocked
+        blockedIDs = blocked.bundleIDs
+        actions.apply()
     }
 }
 

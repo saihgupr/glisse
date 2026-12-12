@@ -65,6 +65,12 @@ final class Controller {
     /// Où le curseur du Mac est parqué pendant que la souris est sur un appareil.
     private var parked: CGPoint = .zero
 
+    /// L'app au premier plan et la liste des apps bloquées au bord, tenues à jour quand l'app
+    /// active change : demander à macOS à chaque mouvement de souris coûterait trop cher.
+    private var frontmostBundleID: String?
+    private var blockedApps = Preferences.shared.blockedApps
+    private var frontmostObserver: NSObjectProtocol?
+
     /// Le raccourci qui bascule à la main (⌃⌥⌘P par défaut), réglable.
     private(set) var hotKey = Preferences.shared.hotKey
     /// Suspendu pendant qu'on enregistre un nouveau raccourci dans les Réglages.
@@ -80,6 +86,17 @@ final class Controller {
         tap = EventTap { [weak self] type, event in
             guard let self else { return event }
             return self.handle(type, event)
+        }
+        frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        frontmostObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        }
+    }
+
+    deinit {
+        if let frontmostObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(frontmostObserver)
         }
     }
 
@@ -132,6 +149,7 @@ final class Controller {
             target.response = Response(gain: 1, linearity: prefs.linearity)
         }
         hotKey = prefs.hotKey
+        blockedApps = prefs.blockedApps
 
         // Changer la taille, le côté ou le gain en plein vol perdrait la position estimée : on ne remplace
         // le curseur virtuel que s'il a changé, et on rentre d'abord si la souris est sur cet appareil.
@@ -256,6 +274,13 @@ final class Controller {
     /// si le curseur est collé à SON bord et pousse vers l'extérieur.
     private func watchEdge(_ type: CGEventType, _ event: CGEvent) -> CGEvent? {
         guard type == .mouseMoved else { return event }
+        // Depuis une app bloquée (un jeu), le bord ne mène nulle part : on ne compte même pas
+        // la poussée, pour qu'elle ne déclenche rien au retour dans une autre app.
+        // Le raccourci, lui, passe toujours : c'est un geste voulu.
+        if blockedApps.contains(frontmostBundleID) {
+            for slot in Edge.allCases { target(slot).edgeGuard.reset() }
+            return event
+        }
         let location = event.location
         guard let display = Displays.bounds(containing: location) else { return event }
         let dx = Double(event.getIntegerValueField(.mouseEventDeltaX))

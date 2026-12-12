@@ -84,6 +84,13 @@
 "Inverser la molette" = "Invert scrolling";
 "Bouton arrière → ⌘[" = "Back button → ⌘[";
 "Le bouton arrière de la souris envoie ⌘[ à l'appareil au lieu d'un clic : retour en arrière dans les apps qui gèrent ce raccourci." = "The mouse back button sends ⌘[ to the device instead of a click: back in apps that support that shortcut.";
+"Apps bloquées" = "Blocked apps";
+"Le curseur ne passe pas à l'appareil depuis ces apps, par exemple un jeu. Le raccourci de passage, lui, passe quand même." = "The cursor never switches to the device from these apps, for example a game. The switch shortcut still works.";
+"Aucune app bloquée." = "No blocked apps.";
+"Ajouter une app…" = "Add an app…";
+"Retirer cette app de la liste" = "Remove this app from the list";
+"Choisir une app à bloquer" = "Choose an app to block";
+"Bloquer" = "Block";
 "Retour au Mac" = "Return to the Mac";
 "Appareil" = "Device";
 "Résistance au retour" = "Return resistance";
