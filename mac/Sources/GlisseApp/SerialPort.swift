@@ -38,6 +38,12 @@ final class SerialPort {
         claimedPaths.remove(path)
     }
 
+    private static func isClaimed(_ path: String) -> Bool {
+        claimedLock.lock()
+        defer { claimedLock.unlock() }
+        return claimedPaths.contains(path)
+    }
+
     init(preferredPath: @escaping () -> String, label: String = "io.snouzy.glisse.serial") {
         self.preferredPath = preferredPath
         writer = DispatchQueue(label: label, qos: .userInteractive)
@@ -103,8 +109,12 @@ final class SerialPort {
         // Le chemin préféré d'abord, mais pas seulement lui : après un sommeil ou un
         // débranchement, le port peut être renuméroté et l'ancien chemin ne reviendra jamais.
         // Un port déjà tenu par l'autre dongle est sauté : chacun ouvre le sien.
+        // Si le préféré existe mais est tenu par l'autre (cas d'un échange de ports dans les
+        // réglages), on attend le prochain essai plutôt que de se rabattre sur son dongle :
+        // le port renuméroté, lui, n'est plus dans les candidats et garde le repli.
         let preferred = preferredPath()
         var paths = Self.candidates()
+        if !preferred.isEmpty, paths.contains(preferred), Self.isClaimed(preferred) { return }
         if !preferred.isEmpty { paths = [preferred] + paths.filter { $0 != preferred } }
         for p in paths {
             guard Self.claimIfFree(p) else { continue }
