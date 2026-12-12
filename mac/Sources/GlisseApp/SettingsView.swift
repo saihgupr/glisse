@@ -3,6 +3,14 @@ import SwiftUI
 import UniformTypeIdentifiers
 import GlisseCore
 
+/// L'état local de la fenêtre de réglages : le raccourci en place et les apps bloquées.
+/// Un holder plutôt que deux `@State` : les Command Line Tools seuls n'ont pas le plugin
+/// SwiftUI qui les compile, et la fenêtre doit se construire sans Xcode complet.
+private final class SettingsModel: ObservableObject {
+    @Published var hotKey = Preferences.shared.hotKey
+    @Published var blockedIDs = Preferences.shared.blockedApps.bundleIDs
+}
+
 /// La fenêtre des réglages. Les valeurs vivent dans UserDefaults (mêmes clés que `Preferences`) ; chaque
 /// changement est appliqué tout de suite au contrôleur. Un dongle par côté du Mac : deux sections, chacune
 /// avec son port série, l'appareil posé de ce côté et la taille de son écran.
@@ -17,8 +25,7 @@ struct SettingsView: View {
 
     let actions: SettingsActions
     @StateObject private var recorder = HotKeyRecorder()
-    @State private var hotKey = Preferences.shared.hotKey
-    @State private var blockedIDs = Preferences.shared.blockedApps.bundleIDs
+    @StateObject private var model = SettingsModel()
 
     var body: some View {
         Form {
@@ -33,7 +40,7 @@ struct SettingsView: View {
                         if recorder.isRecording { recorder.stop() } else {
                             recorder.start { newKey in
                                 Preferences.shared.hotKey = newKey
-                                hotKey = newKey
+                                model.hotKey = newKey
                                 actions.apply()
                             }
                         }
@@ -46,10 +53,10 @@ struct SettingsView: View {
                     Button("Par défaut") {
                         recorder.stop()
                         Preferences.shared.hotKey = .default
-                        hotKey = .default
+                        model.hotKey = .default
                         actions.apply()
                     }
-                    .disabled(hotKey == .default)
+                    .disabled(model.hotKey == .default)
                 }
             }
 
@@ -65,11 +72,11 @@ struct SettingsView: View {
                 Text("Le curseur ne passe pas à l'appareil depuis ces apps, par exemple un jeu. Le raccourci de passage, lui, passe quand même.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                if blockedIDs.isEmpty {
+                if model.blockedIDs.isEmpty {
                     Text("Aucune app bloquée.")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(blockedIDs, id: \.self) { bundleID in
+                    ForEach(model.blockedIDs, id: \.self) { bundleID in
                         HStack {
                             if let icon = appIcon(for: bundleID) {
                                 Image(nsImage: icon)
@@ -110,7 +117,7 @@ struct SettingsView: View {
             }
 
             Section {
-                Text(String(format: NSLocalizedString("%1$@ bascule la souris à la main. Sur l'appareil, réglez la vitesse du pointeur au minimum dans Accessibilité › Toucher › AssistiveTouch.", comment: ""), KeyLabel.display(hotKey)))
+                Text(String(format: NSLocalizedString("%1$@ bascule la souris à la main. Sur l'appareil, réglez la vitesse du pointeur au minimum dans Accessibilité › Toucher › AssistiveTouch.", comment: ""), KeyLabel.display(model.hotKey)))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -148,7 +155,7 @@ struct SettingsView: View {
             if recorder.pendingModifiers.isEmpty { return "Appuie sur la combinaison…" }
             return LocalizedStringKey(HotKey(keyCode: 0, flags: recorder.pendingModifiers).modifierSymbols + "…")
         }
-        return LocalizedStringKey(KeyLabel.display(hotKey))
+        return LocalizedStringKey(KeyLabel.display(model.hotKey))
     }
 
     // MARK: - Apps bloquées
@@ -186,7 +193,7 @@ struct SettingsView: View {
         var blocked = Preferences.shared.blockedApps
         guard blocked.add(bundleID) else { return }
         Preferences.shared.blockedApps = blocked
-        blockedIDs = blocked.bundleIDs
+        model.blockedIDs = blocked.bundleIDs
         actions.apply()
     }
 
@@ -194,7 +201,7 @@ struct SettingsView: View {
         var blocked = Preferences.shared.blockedApps
         blocked.remove(bundleID)
         Preferences.shared.blockedApps = blocked
-        blockedIDs = blocked.bundleIDs
+        model.blockedIDs = blocked.bundleIDs
         actions.apply()
     }
 }
