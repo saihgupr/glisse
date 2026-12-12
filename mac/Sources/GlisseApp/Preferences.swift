@@ -8,6 +8,18 @@ final class Preferences {
 
     init() {
         migrateToDualSlotsIfNeeded()
+        migrateResistanceBeyondOldMaxIfNeeded()
+    }
+
+    /// L'ancien curseur de résistance au bord allait jusqu'à 300 pt ; il va maintenant jusqu'à 600 pt.
+    /// Quelqu'un qui l'avait mis au maximum (300 pt) voulait plus de poussée : on le monte à 450 pt,
+    /// à mi-chemin du nouveau maximum, une seule fois. Toute autre valeur réglée reste telle quelle.
+    private func migrateResistanceBeyondOldMaxIfNeeded() {
+        guard defaults.integer(forKey: "edgeResistanceRangeVersion") < 1 else { return }
+        if let current = defaults.object(forKey: "resistance") as? Double, current == 300 {
+            defaults.set(450, forKey: "resistance")
+        }
+        defaults.set(1, forKey: "edgeResistanceRangeVersion")
     }
 
     /// L'ancienne version n'avait qu'un seul appareil ; la nouvelle a un dongle par bord. Au premier

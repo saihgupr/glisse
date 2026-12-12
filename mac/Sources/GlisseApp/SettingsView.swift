@@ -63,9 +63,10 @@ struct SettingsView: View {
             // Le bord est fixé par le côté : le dongle de gauche prend le bord gauche, celui de droite le droit.
             // Seule la poussée nécessaire avant de passer reste réglable.
             Section("Position") {
-                slider("Résistance au bord", value: $resistance, in: 0...300, step: 10,
+                // 0...600 : 300 pt, l'ancien maximum, est maintenant au milieu du curseur.
+                slider("Résistance au bord", value: $resistance, in: 0...600, step: 10,
                        format: "\(Int(resistance)) pt",
-                       help: "Combien pousser contre le bord de l'écran avant de passer sur l'appareil.")
+                       help: "Combien pousser contre le bord de l'écran, dans le tiers central seulement, avant de passer sur l'appareil.")
             }
 
             Section("Apps bloquées") {

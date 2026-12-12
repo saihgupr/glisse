@@ -74,7 +74,7 @@
 "le bord gauche" = "the left edge";
 "le bord droit" = "the right edge";
 "Résistance au bord" = "Edge resistance";
-"Combien pousser contre le bord de l'écran avant de passer sur l'appareil." = "How far to push against the screen edge before switching to the device.";
+"Combien pousser contre le bord de l'écran, dans le tiers central seulement, avant de passer sur l'appareil." = "How far to push against the screen edge, in the middle third only, before switching to the device.";
 "Souris sur l'appareil" = "Mouse on the device";
 "Vitesse" = "Speed";
 "Unités envoyées à l'appareil par point de déplacement sur le Mac." = "Units sent to the device per point of movement on the Mac.";

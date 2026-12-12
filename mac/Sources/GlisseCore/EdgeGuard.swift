@@ -5,9 +5,10 @@ public enum Edge: String, Sendable, Codable, CaseIterable {
     case left, right
 }
 
-/// Décide quand le curseur quitte le Mac : il doit être collé au bord et la souris continuer à pousser
-/// dehors sur `resistance` points cumulés. Pousser dans l'autre sens, ou s'écarter du bord, remet le compte
-/// à zéro. La résistance évite de partir sur l'iPhone en visant un bouton au bord de l'écran.
+/// Décide quand le curseur quitte le Mac : il doit être collé au bord, dans le tiers central de la
+/// hauteur de l'écran, et la souris continuer à pousser dehors sur `resistance` points cumulés.
+/// Pousser dans l'autre sens, s'écarter du bord ou sortir du tiers central remet le compte à zéro.
+/// Le tiers central et la résistance évitent de partir sur l'iPhone en visant un bouton au bord de l'écran.
 public struct EdgeGuard: Sendable {
     public var edge: Edge
     public var resistance: Double
@@ -31,7 +32,12 @@ public struct EdgeGuard: Sendable {
             atEdge = point.x <= screen.minX
             outward = -dx
         }
-        guard atEdge, outward > 0 else {
+        // Seul le tiers central du bord ouvre le passage : pousser plus haut ou plus bas ne compte pas,
+        // et quitter ce tiers remet le compte à zéro, comme s'écarter du bord.
+        let inMiddleThird = screen.height > 0
+            && point.y >= screen.minY + screen.height / 3
+            && point.y <= screen.minY + 2 * screen.height / 3
+        guard atEdge, inMiddleThird, outward > 0 else {
             pushed = 0
             return false
         }

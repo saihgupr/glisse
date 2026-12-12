@@ -46,7 +46,7 @@ struct EdgeRoutingTests {
             (0, -20), (0, -20),    // puis le bord gauche, sur le même genre de flux
         ]
         for (x, dx) in moves {
-            let point = CGPoint(x: x, y: 100)
+            let point = CGPoint(x: x, y: 300)
             if left.push(at: point, dx: dx, in: screen) { fired.append(.left) }
             if right.push(at: point, dx: dx, in: screen) { fired.append(.right) }
         }

@@ -99,8 +99,10 @@ hoc otherwise (macOS then forgets the permission after each rebuild).
 
 ## Use it
 
-- **Go**: push the cursor against the edge of the screen (right by default, or left if that is where the phone
-  sits; see Settings). After a short resistance it is on the iPhone; the Mac's cursor stays parked and hidden at the edge.
+- **Go**: push the cursor against the middle third of the screen's edge (right by default, or left if that is
+  where the phone sits; see Settings). After a short resistance it is on the iPhone; the Mac's cursor stays
+  parked and hidden at the edge. The top and bottom thirds of the edge never cross, so swinging the mouse to
+  a corner button can't drop you on the phone by accident; the shortcut above still goes over from anywhere.
 - **Click, scroll, type**: everything goes to the iPhone. A right click opens the AssistiveTouch menu.
 - **Come back**: push the pointer against the Mac side of the iPhone, or press the shortcut (**⌃⌥⌘P** by default)
   from anywhere. The shortcut also sends the cursor over from wherever it is, and brings it back to the same spot.
@@ -127,7 +129,7 @@ Menu › **Settings…** (⌘,). Every change applies immediately.
 | **Shortcut** | Click the button, press the combination you want. It needs ⌃, ⌥ or ⌘ (or a function key); Esc cancels. |
 | **Device** | iPhone or iPad. Sets the starting screen size for the pointer; fine-tune it with the width and height sliders. |
 | **Cursor edge** | Which edge of the Mac the cursor leaves from. Left means the device sits on the left and the pointer enters it from its right side. Also in the menu bar under **Cursor edge**. |
-| **Edge resistance** | How hard to push against the edge before crossing, so you don't fall onto the iPhone by accident. |
+| **Edge resistance** | How hard to push against the edge before crossing, so you don't fall onto the iPhone by accident. Crossing only counts in the middle third of the left/right edge; the shortcut still switches from anywhere. |
 | **Blocked apps** | Apps the cursor never leaves from, so a game can't drop you on the iPhone with a big mouse swing: **Add an app…**, pick it, remove it with the trash button. The shortcut still switches by hand. |
 | **Speed** | Mouse units sent to the iPhone per point moved on the Mac. |
 | **Linearity** | At 1 the motion is proportional. Below, small moves are amplified and big ones held back, to compensate for the acceleration iOS adds on top of macOS's. 0.75 by default. |
@@ -214,7 +216,7 @@ over Bluetooth.
 <summary><strong>En français</strong></summary>
 
 Glisse fait passer la souris et le clavier du Mac sur l'iPhone (ou l'iPad) posé à côté, comme Universal Control le
-fait avec un iPad. Pousse le curseur contre le bord de l'écran, à droite ou à gauche : il continue sur l'appareil,
+fait avec un iPad. Pousse le curseur contre le tiers central du bord de l'écran, à droite ou à gauche : il continue sur l'appareil,
 avec les clics, la molette, les boutons latéraux et le clavier. Ramène-le par le même bord, ou avec le raccourci
 (⌃⌥⌘P par défaut). Depuis une app bloquée dans les Réglages (un jeu, par exemple), le bord ne mène nulle part ; le raccourci passe quand même.
 
