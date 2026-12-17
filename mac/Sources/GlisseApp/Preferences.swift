@@ -170,4 +170,18 @@ final class Preferences {
         defaults.set(size.width, forKey: slotKey("PhoneWidth", slot))
         defaults.set(size.height, forKey: slotKey("PhoneHeight", slot))
     }
+
+    /// Numéro de série USB du dongle posé de ce bord ; permet de le retrouver si le port série change.
+    func dongleSerial(for slot: Edge) -> String {
+        defaults.string(forKey: slotKey("DongleSerial", slot)) ?? ""
+    }
+
+    func setDongleSerial(_ value: String, for slot: Edge) {
+        defaults.set(value, forKey: slotKey("DongleSerial", slot))
+    }
+
+    /// Commande shell optionnelle exécutée si le dongle reste déconnecté en Bluetooth (vide par défaut).
+    func reconnectCommand(for slot: Edge) -> String {
+        defaults.string(forKey: slotKey("ReconnectCommand", slot)) ?? ""
+    }
 }

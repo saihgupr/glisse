@@ -42,11 +42,24 @@ public enum Wire {
     public static let status = "?\n"
     public static let forgetPairing = "!\n"
 
-    /// Ce que le dongle renvoie à `?` : "glisse 0.2 paired 1 connected 1 interval 15".
+    /// Ce que le dongle renvoie à `?` : "glisse 0.4.0 paired 1 connected 1 interval 15 bonds 1 addr ... adv 1 reason 0".
     public static func interval(in line: String) -> Int? {
+        value(named: "interval", in: line).flatMap(Int.init)
+    }
+
+    public static func isAdvertising(in line: String) -> Bool? {
+        guard let raw = value(named: "adv", in: line) else { return nil }
+        return raw == "1"
+    }
+
+    public static func disconnectReason(in line: String) -> Int? {
+        value(named: "reason", in: line).flatMap(Int.init)
+    }
+
+    private static func value(named key: String, in line: String) -> String? {
         let words = line.split(separator: " ").map(String.init)
-        guard let i = words.firstIndex(of: "interval"), i + 1 < words.count else { return nil }
-        return Int(words[i + 1])
+        guard let i = words.firstIndex(of: key), i + 1 < words.count else { return nil }
+        return words[i + 1]
     }
 
     public static func parse(_ line: String) -> WireReply? {

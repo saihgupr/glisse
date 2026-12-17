@@ -45,7 +45,18 @@ struct WireTests {
     }
 
     @Test func parsesStatusReply() {
-        #expect(Wire.parse("glisse 0.1 paired 1 connected 1") == .status(paired: true, connected: true))
+        let legacy = "glisse 0.1 paired 1 connected 1"
+        #expect(Wire.parse(legacy) == .status(paired: true, connected: true))
+        #expect(Wire.isAdvertising(in: legacy) == nil)
+        #expect(Wire.disconnectReason(in: legacy) == nil)
+
+        let v4 = "glisse 0.4.0 paired 0 connected 0 interval 15 bonds 1 addr ac:a2:6a:66:f2:ce adv 1 reason 531"
+        #expect(Wire.parse(v4) == .status(paired: false, connected: false))
+        #expect(Wire.interval(in: v4) == 15)
+        #expect(Wire.isAdvertising(in: v4) == true)
+        #expect(Wire.disconnectReason(in: v4) == 531)
+
+        #expect(Wire.isAdvertising(in: "glisse 0.4.0 paired 0 connected 0 adv 0 reason 0") == false)
         #expect(Wire.parse("paired 0") == .paired(false))
         #expect(Wire.parse("bonds cleared") == nil)
     }

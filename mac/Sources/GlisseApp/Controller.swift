@@ -21,8 +21,13 @@ private final class Target {
     var response: Response
     var dongle: (paired: Bool, connected: Bool)?
     var intervalMs: Int?
-    /// Depuis quand le dongle se dit non relié en Bluetooth ; au-delà d'un délai, reset de la carte.
+    /// Depuis quand le dongle se dit non relié en Bluetooth.
     var disconnectedSince: Date?
+    /// Depuis quand le dongle signale que son annonce Bluetooth est arrêtée (`adv 0`).
+    var advertisingStuckSince: Date?
+    var lastReconnectAttempt: Date?
+    var reconnectBackoff: TimeInterval = 15
+    var isReconnecting = false
     /// Le vrai pointeur iOS est-il collé au bord côté Mac ? Oui juste après un retour par le bord ;
     /// non au premier passage, après ⌃⌥⌘P ou une reconnexion du dongle : on l'y envoie alors d'une grande poussée.
     var pointerAtMacSide = false
@@ -62,6 +67,7 @@ final class Controller {
     private var exitDisplay: CGRect = .zero
     private let prefs = Preferences.shared
     private let shield = Shield()
+    private let reconnectQueue = DispatchQueue(label: "io.snouzy.glisse.reconnect", qos: .utility)
     /// Où le curseur du Mac est parqué pendant que la souris est sur un appareil.
     private var parked: CGPoint = .zero
 
@@ -103,6 +109,7 @@ final class Controller {
     private func makeTarget(_ slot: Edge) -> Target {
         let serial = SerialPort(
             preferredPath: { Preferences.shared.portPath(for: slot) },
+            preferredSerial: { Preferences.shared.dongleSerial(for: slot) },
             label: "io.snouzy.glisse.serial.\(slot.rawValue)")
         serial.onLine = { [weak self] line in self?.received(line, from: slot) }
         serial.onStateChange = { [weak self] in self?.serialStateChanged(slot) }
@@ -171,8 +178,11 @@ final class Controller {
         for slot in Edge.allCases {
             let target = target(slot)
             let wanted = prefs.portPath(for: slot)
-            if !wanted.isEmpty, target.serial.isOpen, target.serial.path != wanted {
-                target.serial.close()
+            if wanted.isEmpty {
+                if !prefs.dongleSerial(for: slot).isEmpty { prefs.setDongleSerial("", for: slot) }
+            } else if target.serial.path != wanted {
+                prefs.setDongleSerial(SerialPort.usbSerialNumber(forCalloutPath: wanted) ?? "", for: slot)
+                if target.serial.isOpen { target.serial.close() }
             }
         }
         onChange?()
@@ -186,6 +196,9 @@ final class Controller {
         target.dongle = nil
         target.intervalMs = nil
         target.disconnectedSince = nil
+        target.advertisingStuckSince = nil
+        target.lastReconnectAttempt = nil
+        target.reconnectBackoff = 15
         target.serial.resetBoard()
         onChange?()
     }
@@ -417,6 +430,9 @@ final class Controller {
         target.dongle = nil
         target.intervalMs = nil
         target.disconnectedSince = nil
+        target.advertisingStuckSince = nil
+        target.lastReconnectAttempt = nil
+        target.reconnectBackoff = 15
         if activeSlot == slot { returnToMac(yFraction: 0.5, pointerAtMacSide: false) }
         target.pointerAtMacSide = false
         onChange?()
@@ -430,18 +446,34 @@ final class Controller {
             target.intervalMs = Wire.interval(in: line)
             if connected {
                 target.disconnectedSince = nil
-            } else if let since = target.disconnectedSince {
-                // Non relié depuis longtemps : si l'iPad dort ou est éteint, rien à perdre ;
-                // si le dongle a raté la reprise de l'annonce Bluetooth après une coupure
-                // (l'iPad ne le reverra jamais, il fallait débrancher), le reset la relance.
-                // Les liens Bluetooth sont gardés, et un appareil absent se reconnectera.
-                if Date().timeIntervalSince(since) >= 120 {
-                    log.notice("dongle non relié depuis longtemps : reset, au cas où l'annonce serait coincée")
-                    target.serial.resetBoard()
-                    target.disconnectedSince = Date()
-                }
+                target.advertisingStuckSince = nil
+                target.lastReconnectAttempt = nil
+                target.reconnectBackoff = 15
             } else {
-                target.disconnectedSince = Date()
+                let now = Date()
+                if target.disconnectedSince == nil { target.disconnectedSince = now }
+                let adv = Wire.isAdvertising(in: line)
+                if adv == false {
+                    // L'annonce est vraiment arrêtée : si ça dure 10 s, reset de la carte.
+                    if let stuckSince = target.advertisingStuckSince {
+                        if now.timeIntervalSince(stuckSince) >= 10 {
+                            log.notice("annonce Bluetooth arrêtée : reset de la carte")
+                            target.serial.resetBoard()
+                            target.advertisingStuckSince = now
+                            target.disconnectedSince = now
+                        }
+                    } else {
+                        target.advertisingStuckSince = now
+                    }
+                } else {
+                    target.advertisingStuckSince = nil
+                    if adv == nil, let since = target.disconnectedSince, now.timeIntervalSince(since) >= 600 {
+                        log.notice("dongle non relié depuis 10 min (firmware sans champ adv) : reset")
+                        target.serial.resetBoard()
+                        target.disconnectedSince = now
+                    }
+                    maybeRunReconnectCommand(for: target, at: now)
+                }
             }
         case .paired(let paired):
             target.dongle = (paired, paired || (target.dongle?.connected ?? false))
@@ -453,6 +485,59 @@ final class Controller {
             return
         }
         onChange?()
+    }
+
+    private func maybeRunReconnectCommand(for target: Target, at now: Date) {
+        let cmd = prefs.reconnectCommand(for: target.slot)
+        guard !cmd.isEmpty, !target.isReconnecting else { return }
+        guard let since = target.disconnectedSince, now.timeIntervalSince(since) >= 15 else { return }
+        if let last = target.lastReconnectAttempt, now.timeIntervalSince(last) < target.reconnectBackoff {
+            return
+        }
+        target.isReconnecting = true
+        target.lastReconnectAttempt = now
+        let slot = target.slot
+        let nextBackoff = min(max(target.reconnectBackoff * 2, 60), 300)
+        log.notice("reconnexion Bluetooth via commande pour \(slot.rawValue, privacy: .public)")
+
+        reconnectQueue.async { [weak self] in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", cmd]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+
+            let timeoutWork = DispatchWorkItem {
+                if process.isRunning { process.terminate() }
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15, execute: timeoutWork)
+
+            var status: Int32 = -1
+            var output = ""
+            do {
+                try process.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                timeoutWork.cancel()
+                status = process.terminationStatus
+                output = String(data: data, encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            } catch {
+                timeoutWork.cancel()
+                output = error.localizedDescription
+            }
+
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let t = self.target(slot)
+                t.isReconnecting = false
+                if !(t.dongle?.connected ?? false) {
+                    t.reconnectBackoff = nextBackoff
+                }
+                log.notice("reconnexion \(slot.rawValue, privacy: .public) (code \(status)) : \(output, privacy: .public)")
+            }
+        }
     }
 }
 

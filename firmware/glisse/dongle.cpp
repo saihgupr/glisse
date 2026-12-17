@@ -8,12 +8,13 @@
 //   B masque                état des boutons : 1 gauche, 2 droit, 4 milieu, 8 arrière, 16 avant
 //   K mods k1 k2 k3 k4 k5 k6   état du clavier : octet de modificateurs HID puis jusqu'à six codes d'usage
 //   R                       tout relâcher, souris et clavier (quand le Mac reprend la main)
-//   ?                       état : répond "glisse <version> paired <0|1> connected <0|1> interval <ms> bonds <n> addr <mac>"
+//   ?                       état : répond "glisse <version> paired <0|1> connected <0|1> interval <ms> bonds <n> addr <mac> adv <0|1> reason <n>"
 //   !                       oublier les appairages (puis oublier « Glisse » dans les réglages iOS et réappairer)
 
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <NimBLEHIDDevice.h>
+#include <Preferences.h>
 #include <esp_idf_version.h>
 #include <esp_task_wdt.h>
 
@@ -25,12 +26,12 @@
 #define GLISSE_BLE_NAME "Glisse"
 #endif
 
-static const char *VERSION = "0.3.2";
+static const char *VERSION = "0.4.0";
 static const uint32_t BAUD = 115200;
 static const uint8_t REPORT_MOUSE = 1;
 static const uint8_t REPORT_KEYBOARD = 2;
 // Intervalle de connexion demandé, en unités de 1,25 ms : 9 = 11,25 ms, 12 = 15 ms. iOS prend l'un des deux.
-static const uint16_t CONN_MIN = 9, CONN_MAX = 12, CONN_TIMEOUT = 400;
+static const uint16_t CONN_MIN = 9, CONN_MAX = 12, CONN_LATENCY = 4, CONN_TIMEOUT = 600;
 
 // Souris 5 boutons, X, Y, molette, défilement horizontal ; clavier standard 6 touches.
 static const uint8_t REPORT_MAP[] = {
@@ -95,7 +96,9 @@ static NimBLECharacteristic *mouseReport;
 static NimBLECharacteristic *keyboardReport;
 
 static volatile bool connected = false, paired = false;
-static bool advertising = false;
+static volatile int lastDisconnectReason = 0;
+static volatile bool pendingConnUpdate = false;
+static bool needServiceChanged = false;
 // Les callbacks Bluetooth ne doivent jamais écrire sur le série : un Serial.println depuis
 // la tâche BLE peut bloquer sur le mutex USB tenu par la boucle (et réciproquement).
 // Ils déposent juste l'état ici, la boucle l'imprime.
@@ -115,9 +118,7 @@ static int8_t clamp127(int32_t v) { return v > 127 ? 127 : v < -127 ? -127 : (in
 class Callbacks : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer *s, NimBLEConnInfo &info) override {
     connected = true;
-    advertising = false;
     connHandle = info.getConnHandle();
-    s->updateConnParams(connHandle, CONN_MIN, CONN_MAX, 0, CONN_TIMEOUT);
     // C'est au périphérique de demander la sécurité : iOS se reconnecte souvent sans relancer le
     // chiffrement de lui-même. Sans cette demande, la liaison reste en clair, `paired` reste à 0 et
     // le Mac refuse de passer dessus (« appareil non relié ») alors que l'appareil est connecté.
@@ -128,14 +129,17 @@ class Callbacks : public NimBLEServerCallbacks {
     connected = false;
     paired = false;
     pendingPaired = 0;
+    pendingConnUpdate = false;
+    lastDisconnectReason = reason;
     // Reprendre l'annonce tout de suite, mais sans s'y fier : si cet appel échoue (pile pas
     // encore prête juste après la coupure), la boucle ci-dessous réessaie toutes les secondes.
     // Sans ça, un iPad repassé en veille rendait le dongle invisible jusqu'au débranchement.
-    advertising = NimBLEDevice::startAdvertising();
+    NimBLEDevice::getAdvertising()->start();
   }
   void onAuthenticationComplete(NimBLEConnInfo &info) override {
     paired = info.isEncrypted();
     pendingPaired = paired ? 1 : 0;
+    if (paired) pendingConnUpdate = true;
   }
 };
 
@@ -177,9 +181,14 @@ static void handle(const char *cmd) {
     case 'R':
       releaseAll();
       break;
-    case '?':
-      Serial.printf("glisse %s paired %d connected %d interval %lu bonds %d addr %s\n", VERSION, paired ? 1 : 0, connected ? 1 : 0, (unsigned long)intervalMs, NimBLEDevice::getNumBonds(), NimBLEDevice::getAddress().toString().c_str());
+    case '?': {
+      int adv = NimBLEDevice::getAdvertising()->isAdvertising() ? 1 : 0;
+      Serial.printf("glisse %s paired %d connected %d interval %lu bonds %d addr %s adv %d reason %d\n",
+                    VERSION, paired ? 1 : 0, connected ? 1 : 0, (unsigned long)intervalMs,
+                    NimBLEDevice::getNumBonds(), NimBLEDevice::getAddress().toString().c_str(),
+                    adv, lastDisconnectReason);
       break;
+    }
     case '!':
       NimBLEDevice::deleteAllBonds();
       // Couper la liaison en cours : sinon l'appareil reste connecté avec un lien dont le lien est effacé,
@@ -240,17 +249,25 @@ void setup() {
   esp_task_wdt_init(5000, true);
 #endif
   esp_task_wdt_add(NULL);
+  Preferences prefs;
+  prefs.begin("glisse", true);
+  needServiceChanged = prefs.getUChar("hid_v", 0) != 2;
+  prefs.end();
+
   NimBLEDevice::init(GLISSE_BLE_NAME);
   NimBLEDevice::setPower(9);
   NimBLEDevice::setSecurityAuth(true, false, true);  // lien chiffré et mémorisé, sans code
   NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
+  NimBLEDevice::setSecurityInitKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
+  NimBLEDevice::setSecurityRespKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
 
   server = NimBLEDevice::createServer();
+  server->advertiseOnDisconnect(false);
   server->setCallbacks(new Callbacks());
   hid = new NimBLEHIDDevice(server);
   hid->setManufacturer("Glisse");
   hid->setPnp(0x02, 0xE502, 0xA111, 0x0002);
-  hid->setHidInfo(0x00, 0x01);
+  hid->setHidInfo(0x00, 0x03);  // RemoteWake | NormallyConnectable
   hid->setReportMap((uint8_t *)REPORT_MAP, sizeof(REPORT_MAP));
   mouseReport = hid->getInputReport(REPORT_MOUSE);
   keyboardReport = hid->getInputReport(REPORT_KEYBOARD);
@@ -266,12 +283,16 @@ void setup() {
   // réponse de scan ; il ne liste alors qu'un appareil sans nom. L'annonce a la place : drapeaux (3)
   // + apparence (4) + UUID HID 16 bits (4) + nom — « Glisse iPhone » compris, ça reste sous les 31 octets.
   adv->setName(GLISSE_BLE_NAME);
-  // 20 ms : l'intervalle que recommande Apple pour être découvert et reconnecté de façon fiable.
+  adv->enableScanResponse(true);
+  NimBLEAdvertisementData scanResp;
+  scanResp.setPreferredParams(CONN_MIN, CONN_MAX);
+  adv->setScanResponseData(scanResp);
+  // 20-30 ms : l'intervalle que recommande Apple pour être découvert et reconnecté de façon fiable.
   // À l'intervalle par défaut (~300 ms), iOS rate souvent sa fenêtre de scan et ne se reconnecte pas
   // tout seul après une coupure. Le dongle est alimenté par l'USB, la consommation n'importe pas.
   adv->setMinInterval(0x20);
-  adv->setMaxInterval(0x20);
-  advertising = adv->start();
+  adv->setMaxInterval(0x30);
+  adv->start();
 }
 
 void loop() {
@@ -279,6 +300,18 @@ void loop() {
   if (pendingPaired >= 0) {
     Serial.printf("paired %d\n", pendingPaired);
     pendingPaired = -1;
+  }
+  if (pendingConnUpdate && connected && paired) {
+    pendingConnUpdate = false;
+    server->updateConnParams(connHandle, CONN_MIN, CONN_MAX, CONN_LATENCY, CONN_TIMEOUT);
+    if (needServiceChanged) {
+      server->sendServiceChangedIndication();
+      Preferences prefs;
+      prefs.begin("glisse", false);
+      prefs.putUChar("hid_v", 2);
+      prefs.end();
+      needServiceChanged = false;
+    }
   }
   readSerial();
 
@@ -297,6 +330,8 @@ void loop() {
     refreshInterval();
     // Hors connexion, l'annonce doit tourner : garantie vérifiée ici, pas seulement dans
     // le callback de déconnexion (voir onDisconnect).
-    if (!connected && !advertising) advertising = NimBLEDevice::getAdvertising()->start();
+    if (!connected && !NimBLEDevice::getAdvertising()->isAdvertising()) {
+      NimBLEDevice::getAdvertising()->start();
+    }
   }
 }

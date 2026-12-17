@@ -1,6 +1,8 @@
 import Foundation
 import Darwin
 import AppKit
+import IOKit
+import IOKit.serial
 import GlisseCore
 
 /// Le port série USB du dongle : ouverture, lignes reçues, écriture, reconnexion quand il est débranché.
@@ -16,6 +18,7 @@ final class SerialPort {
     private var watchdog = DongleWatchdog()
     private var wakeObservers: [NSObjectProtocol] = []
     private let preferredPath: () -> String
+    private let preferredSerial: () -> String
 
     var isOpen: Bool { fd >= 0 }
 
@@ -44,8 +47,11 @@ final class SerialPort {
         return claimedPaths.contains(path)
     }
 
-    init(preferredPath: @escaping () -> String, label: String = "io.snouzy.glisse.serial") {
+    init(preferredPath: @escaping () -> String,
+         preferredSerial: @escaping () -> String = { "" },
+         label: String = "io.snouzy.glisse.serial") {
         self.preferredPath = preferredPath
+        self.preferredSerial = preferredSerial
         writer = DispatchQueue(label: label, qos: .userInteractive)
     }
 
@@ -104,19 +110,49 @@ final class SerialPort {
         return usb.sorted()
     }
 
+    /// Lit le numéro de série USB matériel du périphérique associé à un chemin `/dev/cu.*`.
+    static func usbSerialNumber(forCalloutPath path: String) -> String? {
+        guard let matching = IOServiceMatching(kIOSerialBSDServiceValue) as NSMutableDictionary? else {
+            return nil
+        }
+        matching[kIOCalloutDeviceKey] = path
+        var entry = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        while entry != 0 {
+            if let prop = IORegistryEntryCreateCFProperty(
+                entry, "USB Serial Number" as CFString, kCFAllocatorDefault, 0
+            )?.takeRetainedValue() as? String, !prop.isEmpty {
+                IOObjectRelease(entry)
+                return prop
+            }
+            var parent: io_registry_entry_t = 0
+            let kr = IORegistryEntryGetParentEntry(entry, kIOServicePlane, &parent)
+            IOObjectRelease(entry)
+            guard kr == KERN_SUCCESS else { break }
+            entry = parent
+        }
+        return nil
+    }
+
     private func tryOpen() {
         guard !isOpen else { return }
-        // Le chemin préféré d'abord, mais pas seulement lui : après un sommeil ou un
-        // débranchement, le port peut être renuméroté et l'ancien chemin ne reviendra jamais.
-        // Un port déjà tenu par l'autre dongle est sauté : chacun ouvre le sien.
-        // Si le préféré existe mais est tenu par l'autre (cas d'un échange de ports dans les
-        // réglages), on attend le prochain essai plutôt que de se rabattre sur son dongle :
-        // le port renuméroté, lui, n'est plus dans les candidats et garde le repli.
+        // Si un numéro de série USB est configuré, on retrouve ce dongle même si macOS
+        // renumérote `/dev/cu.usbmodem*`, sans jamais voler le port de l'autre côté.
+        let paths = Self.candidates()
+        let serial = preferredSerial()
+        if !serial.isEmpty {
+            guard let matched = paths.first(where: { Self.usbSerialNumber(forCalloutPath: $0) == serial }),
+                  !Self.isClaimed(matched) else { return }
+            guard Self.claimIfFree(matched) else { return }
+            if !open(path: matched) { Self.unclaim(matched) }
+            return
+        }
+
+        // Sinon, repli sur le chemin préféré puis les ports libres.
         let preferred = preferredPath()
-        var paths = Self.candidates()
+        var ordered = paths
         if !preferred.isEmpty, paths.contains(preferred), Self.isClaimed(preferred) { return }
-        if !preferred.isEmpty { paths = [preferred] + paths.filter { $0 != preferred } }
-        for p in paths {
+        if !preferred.isEmpty { ordered = [preferred] + paths.filter { $0 != preferred } }
+        for p in ordered {
             guard Self.claimIfFree(p) else { continue }
             if open(path: p) { return }
             Self.unclaim(p)
