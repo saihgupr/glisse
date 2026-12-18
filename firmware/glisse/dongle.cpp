@@ -96,8 +96,12 @@ static NimBLECharacteristic *mouseReport;
 static NimBLECharacteristic *keyboardReport;
 
 static volatile bool connected = false, paired = false;
+// Dernier code de coupure Bluetooth, relu par `?` pour diagnostiquer un dongle qui ne revient pas.
 static volatile int lastDisconnectReason = 0;
+// La demande de paramètres de connexion attend que la liaison soit chiffrée (voir onAuthenticationComplete).
 static volatile bool pendingConnUpdate = false;
+// Le service HID a changé depuis la dernière liaison appairée : iOS garde sinon l'ancien descripteur
+// en cache. On lui signale une fois (Service Changed), puis on retient hid_v dans les préférences.
 static bool needServiceChanged = false;
 // Les callbacks Bluetooth ne doivent jamais écrire sur le série : un Serial.println depuis
 // la tâche BLE peut bloquer sur le mutex USB tenu par la boucle (et réciproquement).
@@ -139,6 +143,8 @@ class Callbacks : public NimBLEServerCallbacks {
   void onAuthenticationComplete(NimBLEConnInfo &info) override {
     paired = info.isEncrypted();
     pendingPaired = paired ? 1 : 0;
+    // Demander les paramètres de connexion avant la fin du chiffrement les fait perdre :
+    // on attend l'appairage, et la boucle les demande tout de suite après.
     if (paired) pendingConnUpdate = true;
   }
 };
@@ -262,6 +268,8 @@ void setup() {
   NimBLEDevice::setSecurityRespKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
 
   server = NimBLEDevice::createServer();
+  // On reprend l'annonce nous-mêmes (voir onDisconnect et la boucle), en vérifiant qu'elle est
+  // vraiment arrêtée : NimBLE n'a pas à la relancer de son côté pendant la coupure.
   server->advertiseOnDisconnect(false);
   server->setCallbacks(new Callbacks());
   hid = new NimBLEHIDDevice(server);

@@ -487,6 +487,9 @@ final class Controller {
         onChange?()
     }
 
+    /// Commande shell optionnelle (`leftReconnectCommand` / `rightReconnectCommand`, vide par défaut) :
+    /// si le dongle reste non relié au-delà de 15 s, on la lance, puis on espace les essais (60 s,
+    /// 120 s, 240 s, au plus 300 s) tant qu'il ne se reconnecte pas. Elle est coupée au bout de 15 s.
     private func maybeRunReconnectCommand(for target: Target, at now: Date) {
         let cmd = prefs.reconnectCommand(for: target.slot)
         guard !cmd.isEmpty, !target.isReconnecting else { return }
