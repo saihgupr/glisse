@@ -7,14 +7,20 @@ enum Screenshots {
     static func run(into directory: String) throws {
         let dir = URL(fileURLWithPath: directory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let status = String(format: NSLocalizedString("Dongle sur %1$@, relié à l'%2$@ (%3$d ms)", comment: ""),
-                            "usbserial-0001", Device.iPhone.name, 15)
-        let actions = SettingsActions(status: { _ in status },
-                                      apply: {}, forgetPairing: { _ in }, resetDongle: { _ in }, setHotKeyEnabled: { _ in })
+        // Chaque section montre son propre appareil et son propre dongle, avec l'état qu'aurait
+        // le contrôleur si le dongle était relié ; `screenshots.sh` impose des réglages propres
+        // pour que l'image ne dépende pas des préférences de la personne qui la régénère.
+        let actions = SettingsActions(
+            status: { slot in
+                String(format: NSLocalizedString("Dongle sur %1$@, relié à l'%2$@ (%3$d ms)", comment: ""),
+                       slot == .left ? "usbserial-0001" : "usbserial-0002",
+                       Preferences.shared.device(for: slot).name, 15)
+            },
+            apply: {}, forgetPairing: { _ in }, resetDongle: { _ in }, setHotKeyEnabled: { _ in })
         for (name, appearance) in [("settings-light", NSAppearance.Name.aqua), ("settings-dark", .darkAqua)] {
             let view = SettingsView(actions: actions)
             // Assez haut pour les deux sections de dongle et tout le reste, sans rien couper.
-            try render(view, size: NSSize(width: 520, height: 1500), appearance: appearance,
+            try render(view, size: NSSize(width: 520, height: 1700), appearance: appearance,
                        to: dir.appendingPathComponent("\(name).png"))
         }
         print("==> Captures dans \(directory)")

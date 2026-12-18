@@ -2,7 +2,6 @@
 
 /* Barre des menus */
 "Glisse : autorise l'Accessibilité dans Réglages Système" = "Glisse: allow Accessibility in System Settings";
-"Glisse : dongle absent" = "Glisse: dongle not connected";
 "Glisse : %1$@ non relié" = "Glisse: %1$@ not connected";
 "Glisse : la souris est sur l'%1$@" = "Glisse: the mouse is on the %1$@";
 "Glisse : prêt, pousse le curseur au bord" = "Glisse: ready, push the cursor to the edge";
@@ -13,9 +12,6 @@
 "Autoriser Glisse dans Accessibilité…" = "Allow Glisse in Accessibility…";
 "Revenir au Mac" = "Return to the Mac";
 "Passer sur l'%1$@" = "Switch to the %1$@";
-"Sortie du curseur" = "Cursor edge";
-"Bord gauche" = "Left edge";
-"Bord droit" = "Right edge";
 "Réglages…" = "Settings…";
 "Ouvrir à l'ouverture de session" = "Open at Login";
 "Fais glisser Glisse dans la liste" = "Drag Glisse into the list";
@@ -54,7 +50,6 @@
 
 /* Réglages */
 "Réglages de Glisse" = "Glisse Settings";
-"Dongle" = "Dongle";
 "État" = "Status";
 "Port série" = "Serial port";
 "détecté tout seul" = "detected automatically";
@@ -70,9 +65,6 @@
 "Clique, puis appuie sur la combinaison voulue. Il faut ⌃, ⌥ ou ⌘, ou une touche F. Échap annule." = "Click, then press the key combination you want. It needs ⌃, ⌥ or ⌘, or a function key. Escape cancels.";
 "Par défaut" = "Default";
 "Position" = "Position";
-"Le curseur sort par" = "The cursor leaves from";
-"le bord gauche" = "the left edge";
-"le bord droit" = "the right edge";
 "Résistance au bord" = "Edge resistance";
 "Combien pousser contre le bord de l'écran, dans le tiers central seulement, avant de passer sur l'appareil." = "How far to push against the screen edge, in the middle third only, before switching to the device.";
 "Souris sur l'appareil" = "Mouse on the device";

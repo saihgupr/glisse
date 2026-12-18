@@ -6,10 +6,20 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 OUT="../docs/images"
 
-# Le bundle porte les .lproj : on le construit, puis un ordre explicite rend les captures en anglais,
-# comme le README, quel que soit la langue du Mac.
+# Le bundle porte les .lproj : on le construit, puis un ordre explicite rend les captures en anglais
+# et avec des réglages propres, comme le README, quel que soit le Mac et ses préférences.
+# `-blockedBundleIDs "()"` et les autres paires `-clé valeur` passent par le domaine d'arguments
+# de UserDefaults, prioritaire sur les réglages enregistrés : rien n'est modifié sur le Mac.
 ./scripts/build-app.sh >/dev/null
-"build/Glisse.app/Contents/MacOS/Glisse" --screenshots "$OUT" -AppleLanguages "(en)"
+"build/Glisse.app/Contents/MacOS/Glisse" --screenshots "$OUT" \
+  -AppleLanguages "(en)" \
+  -blockedBundleIDs "()" \
+  -gain 2.0 -linearity 0.75 \
+  -resistance 80 -returnResistance 300 \
+  -invertScroll NO -backButtonSendsBack YES \
+  -leftPortPath "" -rightPortPath "" \
+  -leftDevice iPad -rightDevice iPhone \
+  -language system
 
 if command -v rsvg-convert >/dev/null; then
   for svg in "$OUT"/src/*.svg; do
