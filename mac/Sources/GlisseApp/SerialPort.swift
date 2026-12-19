@@ -79,7 +79,9 @@ final class SerialPort {
         // plus (DTR tombé, USB en suspend) : on ferme avant de dormir et on rouvre au réveil.
         let center = NSWorkspace.shared.notificationCenter
         wakeObservers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.close()
+            guard let self else { return }
+            if self.isOpen { log.notice("mise en veille du Mac : fermeture du port série") }
+            self.close()
         })
         wakeObservers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }

@@ -21,12 +21,10 @@ private final class Target {
     var response: Response
     var dongle: (paired: Bool, connected: Bool)?
     var intervalMs: Int?
-    /// Depuis quand le dongle se dit non relié en Bluetooth.
-    var disconnectedSince: Date?
-    /// Depuis quand le dongle signale que son annonce Bluetooth est arrêtée (`adv 0`).
-    var advertisingStuckSince: Date?
-    var lastReconnectAttempt: Date?
-    var reconnectBackoff: TimeInterval = 15
+    var firmwareVersion: String?
+    /// Politique de reconnexion et d'escalade Bluetooth pour ce dongle.
+    var reconnect = ReconnectPolicy()
+    var lastStatusSummary: String?
     var isReconnecting = false
     /// Le vrai pointeur iOS est-il collé au bord côté Mac ? Oui juste après un retour par le bord ;
     /// non au premier passage, après ⌃⌥⌘P ou une reconnexion du dongle : on l'y envoie alors d'une grande poussée.
@@ -195,10 +193,9 @@ final class Controller {
         target.pointerAtMacSide = false
         target.dongle = nil
         target.intervalMs = nil
-        target.disconnectedSince = nil
-        target.advertisingStuckSince = nil
-        target.lastReconnectAttempt = nil
-        target.reconnectBackoff = 15
+        target.firmwareVersion = nil
+        target.lastStatusSummary = nil
+        target.reconnect.reset()
         target.serial.resetBoard()
         onChange?()
     }
@@ -429,12 +426,12 @@ final class Controller {
         let target = target(slot)
         target.dongle = nil
         target.intervalMs = nil
-        target.disconnectedSince = nil
-        target.advertisingStuckSince = nil
-        target.lastReconnectAttempt = nil
-        target.reconnectBackoff = 15
+        target.firmwareVersion = nil
+        target.lastStatusSummary = nil
+        target.reconnect.noteBoardReset(at: Date())
         if activeSlot == slot { returnToMac(yFraction: 0.5, pointerAtMacSide: false) }
         target.pointerAtMacSide = false
+        log.notice("état série réinitialisé pour \(slot.rawValue, privacy: .public) (ouvert : \(target.serial.isOpen))")
         onChange?()
     }
 
@@ -443,40 +440,59 @@ final class Controller {
         switch Wire.parse(line) {
         case .status(let paired, let connected):
             target.dongle = (paired, connected)
-            target.intervalMs = Wire.interval(in: line)
-            if connected {
-                target.disconnectedSince = nil
-                target.advertisingStuckSince = nil
-                target.lastReconnectAttempt = nil
-                target.reconnectBackoff = 15
-            } else {
-                let now = Date()
-                if target.disconnectedSince == nil { target.disconnectedSince = now }
-                let adv = Wire.isAdvertising(in: line)
-                if adv == false {
-                    // L'annonce est vraiment arrêtée : si ça dure 10 s, reset de la carte.
-                    if let stuckSince = target.advertisingStuckSince {
-                        if now.timeIntervalSince(stuckSince) >= 10 {
-                            log.notice("annonce Bluetooth arrêtée : reset de la carte")
-                            target.serial.resetBoard()
-                            target.advertisingStuckSince = now
-                            target.disconnectedSince = now
-                        }
-                    } else {
-                        target.advertisingStuckSince = now
-                    }
-                } else {
-                    target.advertisingStuckSince = nil
-                    if adv == nil, let since = target.disconnectedSince, now.timeIntervalSince(since) >= 600 {
-                        log.notice("dongle non relié depuis 10 min (firmware sans champ adv) : reset")
-                        target.serial.resetBoard()
-                        target.disconnectedSince = now
-                    }
-                    maybeRunReconnectCommand(for: target, at: now)
-                }
+            let interval = Wire.interval(in: line)
+            target.intervalMs = interval
+            let version = Wire.version(in: line)
+            target.firmwareVersion = version
+            let adv = Wire.isAdvertising(in: line)
+            let bonds = Wire.bonds(in: line)
+            let reason = Wire.disconnectReason(in: line)
+            let restarts = Wire.advRestarts(in: line)
+
+            let summary = [
+                "v=\(version ?? "?")",
+                "paired=\(paired ? 1 : 0)",
+                "connected=\(connected ? 1 : 0)",
+                "interval=\(interval.map(String.init) ?? "?")",
+                "bonds=\(bonds.map(String.init) ?? "?")",
+                "adv=\(adv.map { $0 ? "1" : "0" } ?? "?")",
+                "reason=\(reason.map(Self.formatDisconnectReason) ?? "?")",
+                "restarts=\(restarts.map(String.init) ?? "?")",
+            ].joined(separator: " ")
+            if summary != target.lastStatusSummary {
+                target.lastStatusSummary = summary
+                log.notice("statut \(slot.rawValue, privacy: .public) : \(summary, privacy: .public)")
+            }
+
+            let now = Date()
+            let cmd = prefs.reconnectCommand(for: slot)
+            let action = target.reconnect.evaluate(
+                connected: connected,
+                paired: paired,
+                advertising: adv,
+                userActive: Self.isUserActive(),
+                hasCommand: !cmd.isEmpty,
+                commandInFlight: target.isReconnecting,
+                supportsAdvRestart: Self.supportsAdvRestart(version: version),
+                at: now
+            )
+            switch action {
+            case .none:
+                break
+            case .restartAdvertising:
+                let down = target.reconnect.disconnectedSince.map { Int(now.timeIntervalSince($0)) } ?? 0
+                log.notice("relance annonce Bluetooth pour \(slot.rawValue, privacy: .public) (déconnecté depuis \(down) s)")
+                target.serial.write(Wire.restartAdvertising)
+            case .runCommand:
+                runReconnectCommand(cmd, for: slot)
+            case .resetBoard:
+                let down = target.reconnect.disconnectedSince.map { Int(now.timeIntervalSince($0)) } ?? 0
+                log.notice("reset de la carte pour \(slot.rawValue, privacy: .public) (connected=\(connected ? 1 : 0), paired=\(paired ? 1 : 0), adv=\(adv.map { $0 ? "1" : "0" } ?? "?"), déconnecté depuis \(down) s)")
+                target.serial.resetBoard()
             }
         case .paired(let paired):
             target.dongle = (paired, paired || (target.dongle?.connected ?? false))
+            log.notice("appairage \(slot.rawValue, privacy: .public) : paired=\(paired ? 1 : 0)")
             if !paired {
                 if activeSlot == slot { returnToMac(yFraction: 0.5, pointerAtMacSide: false) }
                 target.pointerAtMacSide = false
@@ -487,20 +503,48 @@ final class Controller {
         onChange?()
     }
 
-    /// Commande shell optionnelle (`leftReconnectCommand` / `rightReconnectCommand`, vide par défaut) :
-    /// si le dongle reste non relié au-delà de 15 s, on la lance, puis on espace les essais (60 s,
-    /// 120 s, 240 s, au plus 300 s) tant qu'il ne se reconnecte pas. Elle est coupée au bout de 15 s.
-    private func maybeRunReconnectCommand(for target: Target, at now: Date) {
-        let cmd = prefs.reconnectCommand(for: target.slot)
-        guard !cmd.isEmpty, !target.isReconnecting else { return }
-        guard let since = target.disconnectedSince, now.timeIntervalSince(since) >= 15 else { return }
-        if let last = target.lastReconnectAttempt, now.timeIntervalSince(last) < target.reconnectBackoff {
-            return
+    private static func isUserActive() -> Bool {
+        if let dict = CGSessionCopyCurrentDictionary() as? [String: Any],
+           let locked = dict["CGSSessionScreenIsLocked"] as? Bool, locked {
+            return false
         }
+        guard let anyInput = CGEventType(rawValue: UInt32.max) else { return true }
+        return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput) < 300
+    }
+
+    private static func supportsAdvRestart(version: String?) -> Bool {
+        guard let version else { return false }
+        let parts = version.split(separator: ".").compactMap { Int($0) }
+        guard parts.count >= 2 else { return false }
+        return parts[0] > 0 || (parts[0] == 0 && parts[1] >= 5)
+    }
+
+    private static func formatDisconnectReason(_ reason: Int) -> String {
+        switch reason {
+        case 0: return "0"
+        case 517: return "517(auth-failure)"
+        case 518: return "518(key-missing)"
+        case 520: return "520(supervision-timeout)"
+        case 530: return "530(role-change-not-allowed)"
+        case 531: return "531(remote-user-terminated)"
+        case 532: return "532(remote-low-resources)"
+        case 533: return "533(remote-power-off)"
+        case 534: return "534(local-host-terminated)"
+        case 552: return "552(instant-passed)"
+        case 570: return "570(controller-busy)"
+        case 571: return "571(unacceptable-conn-params)"
+        case 573: return "573(mic-failure)"
+        case 574: return "574(failed-to-establish)"
+        default: return "\(reason)(0x\(String(reason, radix: 16)))"
+        }
+    }
+
+    /// Commande shell optionnelle (`leftReconnectCommand` / `rightReconnectCommand`, vide par défaut),
+    /// déclenchée par `ReconnectPolicy` tant que le dongle reste non relié. Coupée au bout de 15 s.
+    private func runReconnectCommand(_ cmd: String, for slot: Edge) {
+        let target = target(slot)
+        guard !cmd.isEmpty, !target.isReconnecting else { return }
         target.isReconnecting = true
-        target.lastReconnectAttempt = now
-        let slot = target.slot
-        let nextBackoff = min(max(target.reconnectBackoff * 2, 60), 300)
         log.notice("reconnexion Bluetooth via commande pour \(slot.rawValue, privacy: .public)")
 
         reconnectQueue.async { [weak self] in
@@ -533,11 +577,7 @@ final class Controller {
 
             DispatchQueue.main.async {
                 guard let self else { return }
-                let t = self.target(slot)
-                t.isReconnecting = false
-                if !(t.dongle?.connected ?? false) {
-                    t.reconnectBackoff = nextBackoff
-                }
+                self.target(slot).isReconnecting = false
                 log.notice("reconnexion \(slot.rawValue, privacy: .public) (code \(status)) : \(output, privacy: .public)")
             }
         }

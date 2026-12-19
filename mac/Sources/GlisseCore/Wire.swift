@@ -40,11 +40,23 @@ public enum Wire {
     public static let backRelease = keyboard(modifiers: 0, keys: [])
     public static let release = "R\n"
     public static let status = "?\n"
+    public static let restartAdvertising = "A\n"
     public static let forgetPairing = "!\n"
 
-    /// Ce que le dongle renvoie à `?` : "glisse 0.4.0 paired 1 connected 1 interval 15 bonds 1 addr ... adv 1 reason 0".
+    /// Ce que le dongle renvoie à `?` :
+    /// "glisse 0.5.0 paired 1 connected 1 interval 15 bonds 1 addr ... adv 1 reason 0 restarts 0 up 120".
+    public static func version(in line: String) -> String? {
+        let words = line.split(separator: " ").map(String.init)
+        guard words.first == "glisse", words.count >= 2 else { return nil }
+        return words[1]
+    }
+
     public static func interval(in line: String) -> Int? {
         value(named: "interval", in: line).flatMap(Int.init)
+    }
+
+    public static func bonds(in line: String) -> Int? {
+        value(named: "bonds", in: line).flatMap(Int.init)
     }
 
     public static func isAdvertising(in line: String) -> Bool? {
@@ -54,6 +66,14 @@ public enum Wire {
 
     public static func disconnectReason(in line: String) -> Int? {
         value(named: "reason", in: line).flatMap(Int.init)
+    }
+
+    public static func advRestarts(in line: String) -> Int? {
+        value(named: "restarts", in: line).flatMap(Int.init)
+    }
+
+    public static func uptime(in line: String) -> Int? {
+        value(named: "up", in: line).flatMap(Int.init)
     }
 
     private static func value(named key: String, in line: String) -> String? {

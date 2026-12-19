@@ -8,7 +8,8 @@
 //   B masque                état des boutons : 1 gauche, 2 droit, 4 milieu, 8 arrière, 16 avant
 //   K mods k1 k2 k3 k4 k5 k6   état du clavier : octet de modificateurs HID puis jusqu'à six codes d'usage
 //   R                       tout relâcher, souris et clavier (quand le Mac reprend la main)
-//   ?                       état : répond "glisse <version> paired <0|1> connected <0|1> interval <ms> bonds <n> addr <mac> adv <0|1> reason <n>"
+//   ?                       état : répond "glisse <version> paired <0|1> connected <0|1> interval <ms> bonds <n> addr <mac> adv <0|1> reason <n> restarts <n> up <s>"
+//   A                       relancer l'annonce Bluetooth (rafale 20 ms pendant 30 s, sans reset USB)
 //   !                       oublier les appairages (puis oublier « Glisse » dans les réglages iOS et réappairer)
 
 #include <Arduino.h>
@@ -26,12 +27,16 @@
 #define GLISSE_BLE_NAME "Glisse"
 #endif
 
-static const char *VERSION = "0.4.0";
+static const char *VERSION = "0.5.0";
 static const uint32_t BAUD = 115200;
 static const uint8_t REPORT_MOUSE = 1;
 static const uint8_t REPORT_KEYBOARD = 2;
 // Intervalle de connexion demandé, en unités de 1,25 ms : 9 = 11,25 ms, 12 = 15 ms. iOS prend l'un des deux.
 static const uint16_t CONN_MIN = 9, CONN_MAX = 12, CONN_LATENCY = 4, CONN_TIMEOUT = 600;
+// Cadence d'annonce recommandée par Apple : 20 ms (0x20) pendant 30 s, puis 152,5 ms (0xF4).
+static const uint16_t ADV_FAST_ITVL = 0x20;
+static const uint16_t ADV_STEADY_ITVL = 0xF4;
+static const uint32_t ADV_FAST_BURST_MS = 30000;
 
 // Souris 5 boutons, X, Y, molette, défilement horizontal ; clavier standard 6 touches.
 static const uint8_t REPORT_MAP[] = {
@@ -100,6 +105,16 @@ static volatile bool connected = false, paired = false;
 static volatile int lastDisconnectReason = 0;
 // La demande de paramètres de connexion attend que la liaison soit chiffrée (voir onAuthenticationComplete).
 static volatile bool pendingConnUpdate = false;
+// État de la sécurisation différée : évite de déclencher startSecurity() dans le callback onConnect
+// (risque de course avec le chiffrement initié par iOS) et débloque une liaison coincée en clair.
+static volatile uint32_t connectedAt = 0;
+static volatile uint8_t secAttempt = 0;
+// Demandes de relance d'annonce exécutées depuis loop() (jamais depuis les callbacks BLE).
+static volatile bool pendingAdvFast = false;
+static volatile bool pendingAdvRestart = false;
+static bool advFastMode = true;
+static uint32_t advBurstStart = 0;
+static uint32_t advRestarts = 0;
 // Le service HID a changé depuis la dernière liaison appairée : iOS garde sinon l'ancien descripteur
 // en cache. On lui signale une fois (Service Changed), puis on retient hid_v dans les préférences.
 static bool needServiceChanged = false;
@@ -123,22 +138,22 @@ class Callbacks : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer *s, NimBLEConnInfo &info) override {
     connected = true;
     connHandle = info.getConnHandle();
-    // C'est au périphérique de demander la sécurité : iOS se reconnecte souvent sans relancer le
-    // chiffrement de lui-même. Sans cette demande, la liaison reste en clair, `paired` reste à 0 et
-    // le Mac refuse de passer dessus (« appareil non relié ») alors que l'appareil est connecté.
-    // Un appareil déjà appairé se rechiffre sans code ; un nouvel appareil voit la demande d'appairage.
-    NimBLEDevice::startSecurity(connHandle);
+    connectedAt = millis();
+    secAttempt = 0;
+    pendingAdvFast = false;
+    pendingAdvRestart = false;
+    // La demande de sécurité est différée dans loop() (~300 ms) si la liaison n'est pas déjà
+    // chiffrée par iOS, avec nouvelle tentative à 2,5 s et déconnexion propre à 10 s si bloquée.
   }
   void onDisconnect(NimBLEServer *s, NimBLEConnInfo &info, int reason) override {
     connected = false;
     paired = false;
     pendingPaired = 0;
     pendingConnUpdate = false;
+    secAttempt = 0;
     lastDisconnectReason = reason;
-    // Reprendre l'annonce tout de suite, mais sans s'y fier : si cet appel échoue (pile pas
-    // encore prête juste après la coupure), la boucle ci-dessous réessaie toutes les secondes.
-    // Sans ça, un iPad repassé en veille rendait le dongle invisible jusqu'au débranchement.
-    NimBLEDevice::getAdvertising()->start();
+    // Relance en rafale 20 ms depuis loop() pour éviter tout appel bloquant dans le callback BLE.
+    pendingAdvFast = true;
   }
   void onAuthenticationComplete(NimBLEConnInfo &info) override {
     paired = info.isEncrypted();
@@ -189,12 +204,15 @@ static void handle(const char *cmd) {
       break;
     case '?': {
       int adv = NimBLEDevice::getAdvertising()->isAdvertising() ? 1 : 0;
-      Serial.printf("glisse %s paired %d connected %d interval %lu bonds %d addr %s adv %d reason %d\n",
+      Serial.printf("glisse %s paired %d connected %d interval %lu bonds %d addr %s adv %d reason %d restarts %lu up %lu\n",
                     VERSION, paired ? 1 : 0, connected ? 1 : 0, (unsigned long)intervalMs,
                     NimBLEDevice::getNumBonds(), NimBLEDevice::getAddress().toString().c_str(),
-                    adv, lastDisconnectReason);
+                    adv, lastDisconnectReason, (unsigned long)advRestarts, (unsigned long)(millis() / 1000));
       break;
     }
+    case 'A':
+      if (!connected) pendingAdvRestart = true;
+      break;
     case '!':
       NimBLEDevice::deleteAllBonds();
       // Couper la liaison en cours : sinon l'appareil reste connecté avec un lien dont le lien est effacé,
@@ -284,23 +302,38 @@ void setup() {
   server->start();
 
   NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
-  adv->setAppearance(0x03C2);  // souris
-  adv->addServiceUUID(hid->getHidService()->getUUID());
-  // Le nom doit être dans l'annonce elle-même, pas seulement dans la réponse de scan : un appareil
-  // jamais appairé (un iPad) peut se contenter d'écouter les annonces et ne jamais demander de
-  // réponse de scan ; il ne liste alors qu'un appareil sans nom. L'annonce a la place : drapeaux (3)
-  // + apparence (4) + UUID HID 16 bits (4) + nom — « Glisse iPhone » compris, ça reste sous les 31 octets.
-  adv->setName(GLISSE_BLE_NAME);
+  // Le nom, le type HID, l'UUID batterie (0x180F) et le drapeau BLE-only sont placés dans l'annonce
+  // principale : un appareil jamais appairé peut ignorer la réponse de scan, et BREDR_UNSUP évite
+  // qu'iPadOS tente du Bluetooth classique sur cette adresse publique. Total <= 28 octets (limite 31).
+  NimBLEAdvertisementData advData;
+  advData.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
+  advData.setAppearance(0x03C2);  // souris
+  advData.addServiceUUID(hid->getHidService()->getUUID());
+  advData.addServiceUUID(hid->getBatteryService()->getUUID());
+  advData.setName(GLISSE_BLE_NAME);
+  adv->setAdvertisementData(advData);
   adv->enableScanResponse(true);
   NimBLEAdvertisementData scanResp;
   scanResp.setPreferredParams(CONN_MIN, CONN_MAX);
   adv->setScanResponseData(scanResp);
-  // 20-30 ms : l'intervalle que recommande Apple pour être découvert et reconnecté de façon fiable.
-  // À l'intervalle par défaut (~300 ms), iOS rate souvent sa fenêtre de scan et ne se reconnecte pas
-  // tout seul après une coupure. Le dongle est alimenté par l'USB, la consommation n'importe pas.
-  adv->setMinInterval(0x20);
-  adv->setMaxInterval(0x30);
+  adv->setMinInterval(ADV_FAST_ITVL);
+  adv->setMaxInterval(ADV_FAST_ITVL);
   adv->start();
+  advFastMode = true;
+  advBurstStart = millis();
+}
+
+static void startAdvertisingWithInterval(uint16_t itvl, bool fastMode, bool stopFirst) {
+  NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
+  if (stopFirst && adv->isAdvertising()) {
+    adv->stop();
+    delay(80);
+  }
+  adv->setMinInterval(itvl);
+  adv->setMaxInterval(itvl);
+  adv->start();
+  advFastMode = fastMode;
+  if (fastMode) advBurstStart = millis();
 }
 
 void loop() {
@@ -308,6 +341,35 @@ void loop() {
   if (pendingPaired >= 0) {
     Serial.printf("paired %d\n", pendingPaired);
     pendingPaired = -1;
+  }
+  uint32_t now = millis();
+  if (connected && !paired) {
+    uint32_t elapsed = now - connectedAt;
+    if (secAttempt == 0 && elapsed >= 300) {
+      secAttempt = 1;
+      NimBLEConnInfo info = server->getPeerInfoByHandle(connHandle);
+      if (info.isEncrypted()) {
+        paired = true;
+        pendingPaired = 1;
+        pendingConnUpdate = true;
+      } else {
+        NimBLEDevice::startSecurity(connHandle);
+      }
+    } else if (secAttempt == 1 && elapsed >= 2500) {
+      secAttempt = 2;
+      NimBLEConnInfo info = server->getPeerInfoByHandle(connHandle);
+      if (info.isEncrypted()) {
+        paired = true;
+        pendingPaired = 1;
+        pendingConnUpdate = true;
+      } else {
+        NimBLEDevice::startSecurity(connHandle);
+      }
+    } else if (secAttempt == 2 && elapsed >= 10000) {
+      secAttempt = 3;
+      NimBLEConnInfo info = server->getPeerInfoByHandle(connHandle);
+      if (!info.isEncrypted()) server->disconnect(connHandle);
+    }
   }
   if (pendingConnUpdate && connected && paired) {
     pendingConnUpdate = false;
@@ -323,8 +385,20 @@ void loop() {
   }
   readSerial();
 
+  if (!connected && pendingAdvRestart) {
+    pendingAdvRestart = false;
+    pendingAdvFast = false;
+    advRestarts++;
+    startAdvertisingWithInterval(ADV_FAST_ITVL, true, true);
+  } else if (!connected && pendingAdvFast) {
+    pendingAdvFast = false;
+    startAdvertisingWithInterval(ADV_FAST_ITVL, true, true);
+  } else if (!connected && advFastMode && (now - advBurstStart >= ADV_FAST_BURST_MS)) {
+    startAdvertisingWithInterval(ADV_STEADY_ITVL, false, true);
+  }
+
   static uint32_t lastReport = 0, lastRefresh = 0;
-  uint32_t now = millis();
+  now = millis();
   if (now - lastReport >= intervalMs) {
     lastReport = now;
     flushMouse();
@@ -339,7 +413,7 @@ void loop() {
     // Hors connexion, l'annonce doit tourner : garantie vérifiée ici, pas seulement dans
     // le callback de déconnexion (voir onDisconnect).
     if (!connected && !NimBLEDevice::getAdvertising()->isAdvertising()) {
-      NimBLEDevice::getAdvertising()->start();
+      startAdvertisingWithInterval(advFastMode ? ADV_FAST_ITVL : ADV_STEADY_ITVL, advFastMode, false);
     }
   }
 }
