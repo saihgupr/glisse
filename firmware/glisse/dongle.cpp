@@ -27,12 +27,13 @@
 #define GLISSE_BLE_NAME "Glisse"
 #endif
 
-static const char *VERSION = "0.5.0";
+static const char *VERSION = "0.5.1";
 static const uint32_t BAUD = 115200;
 static const uint8_t REPORT_MOUSE = 1;
 static const uint8_t REPORT_KEYBOARD = 2;
 // Intervalle de connexion demandé, en unités de 1,25 ms : 9 = 11,25 ms, 12 = 15 ms. iOS prend l'un des deux.
-static const uint16_t CONN_MIN = 9, CONN_MAX = 12, CONN_LATENCY = 4, CONN_TIMEOUT = 600;
+// Latency 0 : évite de sauter des événements de connexion et réduit les coupures supervision-timeout (520).
+static const uint16_t CONN_MIN = 9, CONN_MAX = 12, CONN_LATENCY = 0, CONN_TIMEOUT = 600;
 // Cadence d'annonce recommandée par Apple : 20 ms (0x20) pendant 30 s, puis 152,5 ms (0xF4).
 static const uint16_t ADV_FAST_ITVL = 0x20;
 static const uint16_t ADV_STEADY_ITVL = 0xF4;
@@ -329,6 +330,8 @@ static void startAdvertisingWithInterval(uint16_t itvl, bool fastMode, bool stop
     adv->stop();
     delay(80);
   }
+  // Une connexion peut arriver pendant delay(80) : ne pas relancer l'annonce par-dessus.
+  if (connected) return;
   adv->setMinInterval(itvl);
   adv->setMaxInterval(itvl);
   adv->start();
@@ -410,10 +413,12 @@ void loop() {
   if (now - lastRefresh >= 1000) {
     lastRefresh = now;
     refreshInterval();
-    // Hors connexion, l'annonce doit tourner : garantie vérifiée ici, pas seulement dans
-    // le callback de déconnexion (voir onDisconnect).
-    if (!connected && !NimBLEDevice::getAdvertising()->isAdvertising()) {
+    // Hors connexion, l'annonce doit tourner ; connecté, on la coupe pour ne pas émettre pour rien.
+    NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
+    if (!connected && !adv->isAdvertising()) {
       startAdvertisingWithInterval(advFastMode ? ADV_FAST_ITVL : ADV_STEADY_ITVL, advFastMode, false);
+    } else if (connected && adv->isAdvertising()) {
+      adv->stop();
     }
   }
 }
