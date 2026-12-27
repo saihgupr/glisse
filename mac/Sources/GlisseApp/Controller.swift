@@ -22,6 +22,8 @@ private final class Target {
     var dongle: (paired: Bool, connected: Bool)?
     var intervalMs: Int?
     var firmwareVersion: String?
+    /// Le dernier statut complet du dongle : adresse, raison du redémarrage de la carte, dernière coupure.
+    var diagnostics: DongleDiagnostics?
     /// Politique de reconnexion et d'escalade Bluetooth pour ce dongle.
     var reconnect = ReconnectPolicy()
     var lastStatusSummary: String?
@@ -194,9 +196,23 @@ final class Controller {
         target.dongle = nil
         target.intervalMs = nil
         target.firmwareVersion = nil
+        target.diagnostics = nil
         target.lastStatusSummary = nil
         target.reconnect.reset()
         target.serial.resetBoard()
+        onChange?()
+    }
+
+    /// Demande tout de suite à l'appareil de revenir : relance l'annonce du dongle et exécute la
+    /// commande de reconnexion réglée pour ce côté, si elle existe. Appelée du menu et des Réglages.
+    func reconnectNow(for slot: Edge) {
+        let target = target(slot)
+        if activeSlot == slot { returnToMac(yFraction: 0.5, pointerAtMacSide: false) }
+        log.notice("reconnexion demandée pour \(slot.rawValue, privacy: .public)")
+        target.serial.write(Wire.restartAdvertising)
+        target.reconnect.noteManualReconnect(at: Date())
+        let cmd = prefs.reconnectCommand(for: slot)
+        if !cmd.isEmpty { runReconnectCommand(cmd, for: slot) }
         onChange?()
     }
 
@@ -229,6 +245,42 @@ final class Controller {
             return String(format: NSLocalizedString("Dongle sur %1$@, %2$@ en cours d'appairage", comment: ""), name, device)
         }
         return String(format: NSLocalizedString("Dongle sur %1$@, %2$@ non relié", comment: ""), name, device)
+    }
+
+    /// Une ligne de diagnostic quand l'appareil n'est pas relié : d'où vient la coupure et pourquoi
+    /// la carte a redémarré. Nil quand il n'y a rien à dire (relié, ou pas encore de statut).
+    func diagnosticText(for slot: Edge) -> String? {
+        let target = target(slot)
+        guard target.serial.isOpen, target.dongle?.paired == false,
+              let diagnostics = target.diagnostics else { return nil }
+        var parts: [String] = []
+        if let reason = diagnostics.disconnectReason, reason > 0 {
+            parts.append(String(format: NSLocalizedString("Dernière coupure : %1$@", comment: ""),
+                                DisconnectReason.label(reason)))
+        }
+        if let reset = diagnostics.resetReason, let resetLabel = Self.resetReasonLabel(reset) {
+            parts.append(String(format: NSLocalizedString("carte redémarrée : %1$@", comment: ""), resetLabel))
+        }
+        if let drops = diagnostics.drops, drops > 0 {
+            parts.append(String(format: NSLocalizedString("coupures : %1$d", comment: ""), drops))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private static func resetReasonLabel(_ token: String) -> String? {
+        switch token {
+        case "sw": return NSLocalizedString("redémarrage demandé", comment: "")
+        case "poweron": return NSLocalizedString("mise sous tension", comment: "")
+        case "panic": return NSLocalizedString("plantage", comment: "")
+        case "int_wdt", "task_wdt", "wdt": return NSLocalizedString("chien de garde", comment: "")
+        case "brownout": return NSLocalizedString("chute de tension", comment: "")
+        case "deepsleep": return NSLocalizedString("veille profonde", comment: "")
+        case "ext": return NSLocalizedString("broche de reset", comment: "")
+        case "usb": return NSLocalizedString("USB", comment: "")
+        case "jtag": return NSLocalizedString("JTAG", comment: "")
+        case "other": return nil
+        default: return token
+        }
     }
 
     func canCross(_ slot: Edge) -> Bool {
@@ -313,8 +365,11 @@ final class Controller {
     private func forward(_ slot: Edge, _ type: CGEventType, _ event: CGEvent) -> CGEvent? {
         let target = target(slot)
         // La dissociation souris/curseur ne tient pas pour une app en arrière-plan : on re-parque le curseur
-        // à chaque événement, comme Synergy. Les deltas de l'événement, eux, restent ceux de la souris.
-        if event.location != parked { CGWarpMouseCursorPosition(parked) }
+        // quand il dévie de plus d'un demi-point, comme Synergy (sans marteler WindowServer à cause d'une
+        // coordonnée fractionnaire). Les deltas de l'événement, eux, restent ceux de la souris.
+        if abs(event.location.x - parked.x) > 0.5 || abs(event.location.y - parked.y) > 0.5 {
+            CGWarpMouseCursorPosition(parked)
+        }
         switch type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             let raw = CGVector(dx: Double(event.getIntegerValueField(.mouseEventDeltaX)),
@@ -322,7 +377,7 @@ final class Controller {
             let shaped = target.response.apply(dx: raw.dx, dy: raw.dy)
             switch target.cursor.move(dx: shaped.dx, dy: shaped.dy) {
             case .moved(let ux, let uy):
-                if ux != 0 || uy != 0 { target.serial.write(Wire.move(dx: ux, dy: uy)) }
+                if ux != 0 || uy != 0 { target.serial.sendMove(dx: ux, dy: uy) }
             case .returnedToMac(let y):
                 DispatchQueue.main.async { self.returnToMac(yFraction: y) }
             }
@@ -355,7 +410,7 @@ final class Controller {
             var dz = Int(event.getIntegerValueField(.scrollWheelEventDeltaAxis1))
             var dh = Int(event.getIntegerValueField(.scrollWheelEventDeltaAxis2))
             if prefs.invertScroll { dz = -dz; dh = -dh }
-            if dz != 0 || dh != 0 { target.serial.write(Wire.scroll(dz: dz, dh: dh)) }
+            if dz != 0 || dh != 0 { target.serial.sendScroll(dz: dz, dh: dh) }
         default:
             return event
         }
@@ -383,14 +438,20 @@ final class Controller {
         let device = prefs.device(for: slot).name
         log.notice("→ \(device, privacy: .public), hauteur \(yFraction, format: .fixed(precision: 2))")
         if !target.pointerAtMacSide {
-            target.serial.write(Wire.move(dx: slot == .right ? -4000 : 4000, dy: 0))
+            // Dimensionne la poussée de recalage à l'écran au lieu d'un 4000 fixe qui figeait le
+            // curseur près d'une demi-seconde à 15 ms (ou une seconde à 30 ms).
+            let sweep = min(max(Int((target.cursor.size.width * 1.25).rounded()), 600), 4000)
+            target.serial.write(Wire.move(dx: slot == .right ? -sweep : sweep, dy: 0))
             target.pointerAtMacSide = true
         }
         // Le curseur du Mac ne bouge plus, les deltas continuent d'arriver.
         CGAssociateMouseAndMouseCursorPosition(0)
         CursorHider.hide()
-        let x = slot == .right ? display.maxX - 1 : display.minX
-        parked = parkAt ?? CGPoint(x: x, y: display.minY + yFraction * display.height)
+        let rawParked = parkAt ?? CGPoint(x: slot == .right ? display.maxX - 1 : display.minX,
+                                          y: display.minY + yFraction * (display.height - 1))
+        let clampedX = min(max(rawParked.x.rounded(), display.minX), display.maxX - 1)
+        let clampedY = min(max(rawParked.y.rounded(), display.minY), display.maxY - 1)
+        parked = CGPoint(x: clampedX, y: clampedY)
         CGWarpMouseCursorPosition(parked)
         shield.show(around: parked)
     }
@@ -439,6 +500,8 @@ final class Controller {
         let target = target(slot)
         switch Wire.parse(line) {
         case .status(let paired, let connected):
+            let previousDongle = target.dongle
+            let previousInterval = target.intervalMs
             target.dongle = (paired, connected)
             let interval = Wire.interval(in: line)
             target.intervalMs = interval
@@ -446,8 +509,16 @@ final class Controller {
             target.firmwareVersion = version
             let adv = Wire.isAdvertising(in: line)
             let bonds = Wire.bonds(in: line)
-            let reason = Wire.disconnectReason(in: line)
-            let restarts = Wire.advRestarts(in: line)
+            let diagnostics = DongleDiagnostics.parse(line)
+            // L'uptime repart de zéro quand la carte redémarre (reset demandé, chien de garde, plantage) :
+            // on le journalise avec la cause, pour distinguer un redémarrage voulu d'une carte qui lâche.
+            if let before = target.diagnostics?.uptime, let now = diagnostics?.uptime, now < before {
+                let cause = diagnostics?.resetReason ?? "?"
+                log.notice("la carte de \(slot.rawValue, privacy: .public) a redémarré (\(cause, privacy: .public))")
+            }
+            target.diagnostics = diagnostics
+            let advText = adv.map { $0 ? "1" : "0" } ?? "?"
+            let reason = diagnostics?.disconnectReason
 
             let summary = [
                 "v=\(version ?? "?")",
@@ -455,13 +526,21 @@ final class Controller {
                 "connected=\(connected ? 1 : 0)",
                 "interval=\(interval.map(String.init) ?? "?")",
                 "bonds=\(bonds.map(String.init) ?? "?")",
-                "adv=\(adv.map { $0 ? "1" : "0" } ?? "?")",
-                "reason=\(reason.map(Self.formatDisconnectReason) ?? "?")",
-                "restarts=\(restarts.map(String.init) ?? "?")",
+                "adv=\(advText)",
+                "reason=\(reason.map(DisconnectReason.label) ?? "?")",
+                "restarts=\(diagnostics?.advRestarts.map(String.init) ?? "?")",
+                "advfail=\(diagnostics?.advStartFailures.map(String.init) ?? "?")",
+                "nfail=\(diagnostics?.notifyFailures.map(String.init) ?? "?")",
+                "reset=\(diagnostics?.resetReason ?? "?")",
+                "drops=\(diagnostics?.drops.map(String.init) ?? "?")",
+                "dropup=\(diagnostics?.dropUptime.map(String.init) ?? "?")",
+                "addr=\(diagnostics?.address ?? "?")",
             ].joined(separator: " ")
-            if summary != target.lastStatusSummary {
+            let summaryChanged = summary != target.lastStatusSummary
+            if summaryChanged {
                 target.lastStatusSummary = summary
-                log.notice("statut \(slot.rawValue, privacy: .public) : \(summary, privacy: .public)")
+                let rssiText = diagnostics?.rssi.map(String.init) ?? "?"
+                log.notice("statut \(slot.rawValue, privacy: .public) : \(summary, privacy: .public) rssi=\(rssiText, privacy: .public)")
             }
 
             let now = Date()
@@ -487,9 +566,14 @@ final class Controller {
                 runReconnectCommand(cmd, for: slot)
             case .resetBoard:
                 let down = target.reconnect.disconnectedSince.map { Int(now.timeIntervalSince($0)) } ?? 0
-                log.notice("reset de la carte pour \(slot.rawValue, privacy: .public) (connected=\(connected ? 1 : 0), paired=\(paired ? 1 : 0), adv=\(adv.map { $0 ? "1" : "0" } ?? "?"), déconnecté depuis \(down) s)")
+                log.notice("reset de la carte pour \(slot.rawValue, privacy: .public) (connected=\(connected ? 1 : 0), paired=\(paired ? 1 : 0), adv=\(advText, privacy: .public), raison \(reason.map(DisconnectReason.label) ?? "?", privacy: .public), déconnecté depuis \(down) s)")
                 target.serial.resetBoard()
             }
+            let stateChanged = summaryChanged
+                || previousDongle?.paired != paired
+                || previousDongle?.connected != connected
+                || previousInterval != interval
+            if stateChanged { onChange?() }
         case .paired(let paired):
             target.dongle = (paired, paired || (target.dongle?.connected ?? false))
             log.notice("appairage \(slot.rawValue, privacy: .public) : paired=\(paired ? 1 : 0)")
@@ -497,10 +581,10 @@ final class Controller {
                 if activeSlot == slot { returnToMac(yFraction: 0.5, pointerAtMacSide: false) }
                 target.pointerAtMacSide = false
             }
+            onChange?()
         case nil:
             return
         }
-        onChange?()
     }
 
     private static func isUserActive() -> Bool {
@@ -517,26 +601,6 @@ final class Controller {
         let parts = version.split(separator: ".").compactMap { Int($0) }
         guard parts.count >= 2 else { return false }
         return parts[0] > 0 || (parts[0] == 0 && parts[1] >= 5)
-    }
-
-    private static func formatDisconnectReason(_ reason: Int) -> String {
-        switch reason {
-        case 0: return "0"
-        case 517: return "517(auth-failure)"
-        case 518: return "518(key-missing)"
-        case 520: return "520(supervision-timeout)"
-        case 530: return "530(role-change-not-allowed)"
-        case 531: return "531(remote-user-terminated)"
-        case 532: return "532(remote-low-resources)"
-        case 533: return "533(remote-power-off)"
-        case 534: return "534(local-host-terminated)"
-        case 552: return "552(instant-passed)"
-        case 570: return "570(controller-busy)"
-        case 571: return "571(unacceptable-conn-params)"
-        case 573: return "573(mic-failure)"
-        case 574: return "574(failed-to-establish)"
-        default: return "\(reason)(0x\(String(reason, radix: 16)))"
-        }
     }
 
     /// Commande shell optionnelle (`leftReconnectCommand` / `rightReconnectCommand`, vide par défaut),

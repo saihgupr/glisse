@@ -217,6 +217,7 @@ private struct DongleSection: View {
     @AppStorage private var device: String
     @AppStorage private var width: Double
     @AppStorage private var height: Double
+    @AppStorage private var reconnectCommand: String
 
     init(slot: GlisseCore.Edge, actions: SettingsActions) {
         self.slot = slot
@@ -230,12 +231,20 @@ private struct DongleSection: View {
         _device = AppStorage(wrappedValue: Preferences.shared.device(for: slot).rawValue, "\(key)Device")
         _width = AppStorage(wrappedValue: Double(size.width), "\(key)PhoneWidth")
         _height = AppStorage(wrappedValue: Double(size.height), "\(key)PhoneHeight")
+        _reconnectCommand = AppStorage(wrappedValue: "", "\(key)ReconnectCommand")
     }
 
     var body: some View {
         Section(title) {
             TimelineView(.periodic(from: .now, by: 2)) { _ in
-                LabeledContent("État", value: actions.status(slot))
+                VStack(alignment: .leading, spacing: 2) {
+                    LabeledContent("État", value: actions.status(slot))
+                    if let detail = actions.diagnostic(slot) {
+                        Text(detail)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             TextField("Port série", text: $portPath, prompt: Text("détecté tout seul"))
                 .help("Laisser vide pour prendre le premier port USB série trouvé.")
@@ -254,6 +263,12 @@ private struct DongleSection: View {
                    format: "\(Int(height)) u",
                    help: "Même unité, pour la hauteur.")
                 .onChange(of: height) { actions.apply() }
+            HStack {
+                TextField("Commande de reconnexion", text: $reconnectCommand, prompt: Text("facultative"))
+                    .help("Commande shell lancée quand l'appareil ne se reconnecte pas, par exemple pour lui demander de se connecter en Bluetooth. Vide : rien.")
+                Button("Reconnecter") { actions.reconnectNow(slot) }
+                    .help("Relance l'annonce du dongle et exécute la commande de reconnexion, sans redémarrer la carte.")
+            }
             HStack {
                 Button("Redémarrer le dongle") { actions.resetDongle(slot) }
                     .help("Si l'appareil ne trouve plus « Glisse » : le dongle redémarre et repart en annonce, sans perdre l'appairage.")
@@ -292,7 +307,9 @@ private func slider(_ title: LocalizedStringKey, value: Binding<Double>, in rang
 /// Ce que la fenêtre peut demander à l'app.
 struct SettingsActions {
     let status: (GlisseCore.Edge) -> String
+    let diagnostic: (GlisseCore.Edge) -> String?
     let apply: () -> Void
+    let reconnectNow: (GlisseCore.Edge) -> Void
     let forgetPairing: (GlisseCore.Edge) -> Void
     let resetDongle: (GlisseCore.Edge) -> Void
     let setHotKeyEnabled: (Bool) -> Void

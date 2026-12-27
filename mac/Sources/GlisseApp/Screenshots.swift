@@ -16,7 +16,9 @@ enum Screenshots {
                        slot == .left ? "usbserial-0001" : "usbserial-0002",
                        Preferences.shared.device(for: slot).name, 15)
             },
-            apply: {}, forgetPairing: { _ in }, resetDongle: { _ in }, setHotKeyEnabled: { _ in })
+            diagnostic: { _ in nil },
+            apply: {}, reconnectNow: { _ in }, forgetPairing: { _ in }, resetDongle: { _ in },
+            setHotKeyEnabled: { _ in })
         for (name, appearance) in [("settings-light", NSAppearance.Name.aqua), ("settings-dark", .darkAqua)] {
             let view = SettingsView(actions: actions)
             // Assez haut pour les deux sections de dongle et tout le reste, sans rien couper.

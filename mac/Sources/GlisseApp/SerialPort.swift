@@ -11,7 +11,6 @@ final class SerialPort {
     var onStateChange: (() -> Void)?
 
     private(set) var path: String?
-    private var fd: Int32 = -1
     private var source: DispatchSourceRead?
     private var buffer = Data()
     private var retry: Timer?
@@ -19,8 +18,26 @@ final class SerialPort {
     private var wakeObservers: [NSObjectProtocol] = []
     private let preferredPath: () -> String
     private let preferredSerial: () -> String
+    private let ioLock = NSLock()
+    private var lockedFd: Int32 = -1
+    private var portGeneration: UInt64 = 0
+    /// 6 ms (~166 Hz) : plus rapide que l'intervalle BLE de 15 ms, tout en regroupant les souris à 500–1000 Hz.
+    private var writeQueue = SerialWriteQueue(minMotionIntervalNs: 6_000_000)
+    private var pumpActive = false
+    private var timerPending = false
+    private var timerGeneration: UInt64 = 0
 
-    var isOpen: Bool { fd >= 0 }
+    var isOpen: Bool {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        return lockedFd >= 0
+    }
+
+    private func currentHandle() -> (fd: Int32, generation: UInt64) {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        return (lockedFd, portGeneration)
+    }
 
     /// Les chemins déjà tenus par une instance : deux dongles, deux ports, et aucun ne doit voler
     /// celui de l'autre en se rabattant sur les candidats.
@@ -176,7 +193,14 @@ final class SerialPort {
         // (surtout après un redémarrage du Mac, où le port est réouvert de zéro).
         Self.holdDTR(handle)
         // Les cartes ESP32 redémarrent quand DTR bascule à l'ouverture : laisser le temps au dongle.
-        fd = handle
+        ioLock.lock()
+        lockedFd = handle
+        portGeneration &+= 1
+        writeQueue.reset()
+        pumpActive = false
+        timerPending = false
+        timerGeneration &+= 1
+        ioLock.unlock()
         self.path = path
         buffer.removeAll()
         watchdog.noteOpened(at: Date())
@@ -204,14 +228,24 @@ final class SerialPort {
     /// Redémarre la carte sans fermer le port : la séquence d'esptool sur les lignes de contrôle (DTR relâché,
     /// RTS tenu 100 ms) tire la broche EN de l'ESP32. Le dongle revient en annonce, liens Bluetooth gardés.
     func resetBoard() {
-        guard fd >= 0 else { return }
+        let (handle, gen) = currentHandle()
+        guard handle >= 0 else { return }
         var dtr = TIOCM_DTR, rts = TIOCM_RTS
-        _ = ioctl(fd, TIOCMBIC, &dtr)
-        _ = ioctl(fd, TIOCMBIS, &rts)
+        _ = ioctl(handle, TIOCMBIC, &dtr)
+        _ = ioctl(handle, TIOCMBIS, &rts)
         usleep(100_000)
-        _ = ioctl(fd, TIOCMBIC, &rts)
+        _ = ioctl(handle, TIOCMBIC, &rts)
         // La séquence a baissé DTR : on le remonte, sinon le dongle se tait sur le série.
-        Self.holdDTR(fd)
+        Self.holdDTR(handle)
+        ioLock.lock()
+        if portGeneration == gen && lockedFd == handle {
+            writeQueue.reset()
+            portGeneration &+= 1
+            pumpActive = false
+            timerPending = false
+            timerGeneration &+= 1
+        }
+        ioLock.unlock()
         buffer.removeAll()
         watchdog.noteReset(at: Date())
         log.notice("reset de la carte demandé")
@@ -220,10 +254,29 @@ final class SerialPort {
     }
 
     func close() {
-        guard fd >= 0 else { return }
-        let handle = fd
+        closeLocked(matching: nil)
+    }
+
+    private func closeIfGeneration(_ expectedGen: UInt64) {
+        closeLocked(matching: expectedGen)
+    }
+
+    private func closeLocked(matching expectedGen: UInt64?) {
+        ioLock.lock()
+        if lockedFd < 0 || (expectedGen != nil && portGeneration != expectedGen) {
+            ioLock.unlock()
+            return
+        }
+        let handle = lockedFd
+        lockedFd = -1
+        portGeneration &+= 1
+        writeQueue.reset()
+        pumpActive = false
+        timerPending = false
+        timerGeneration &+= 1
+        ioLock.unlock()
+
         let oldPath = path
-        fd = -1
         path = nil
         source?.cancel()
         source = nil
@@ -236,10 +289,12 @@ final class SerialPort {
     }
 
     private func readAvailable() {
+        let (handle, gen) = currentHandle()
+        guard handle >= 0 else { return }
         var chunk = [UInt8](repeating: 0, count: 512)
-        let n = Darwin.read(fd, &chunk, chunk.count)
+        let n = Darwin.read(handle, &chunk, chunk.count)
         if n <= 0 {
-            if n == 0 || (errno != EAGAIN && errno != EINTR) { close() }
+            if n == 0 || (errno != EAGAIN && errno != EINTR) { closeIfGeneration(gen) }
             return
         }
         watchdog.noteRx(at: Date())
@@ -257,25 +312,145 @@ final class SerialPort {
 
     private let writer: DispatchQueue
 
-    /// Écrit en dehors du fil appelant : le tap d'événements doit répondre vite, sinon macOS le désactive.
-    func write(_ text: String) {
-        let handle = fd
-        guard handle >= 0 else { return }
-        let bytes = Array(text.utf8)
-        writer.async { [weak self] in
-            guard let self, self.fd == handle else { return }
-            var offset = 0
-            while offset < bytes.count {
-                // Port rouvert entre-temps : ne pas écrire par le nouveau descripteur celui-ci.
-                guard self.fd == handle else { return }
-                let n = bytes[offset...].withUnsafeBufferPointer { Darwin.write(handle, $0.baseAddress, $0.count) }
-                if n < 0 {
-                    if errno == EAGAIN { usleep(500); continue }
-                    DispatchQueue.main.async { self.close() }
-                    return
-                }
-                offset += n
+    /// Accumule un déplacement relatif et l'envoie sans délai au démarrage, puis par rafales espacées de 6 ms.
+    func sendMove(dx: Int, dy: Int) {
+        guard dx != 0 || dy != 0 else { return }
+        enqueueMotion { $0.enqueueMove(dx: dx, dy: dy) }
+    }
+
+    /// Accumule un défilement molette sur le même rythme que les déplacements souris.
+    func sendScroll(dz: Int, dh: Int) {
+        guard dz != 0 || dh != 0 else { return }
+        enqueueMotion { $0.enqueueScroll(dz: dz, dh: dh) }
+    }
+
+    private func enqueueMotion(_ update: (inout SerialWriteQueue) -> Void) {
+        var dispatchGen: UInt64?
+        ioLock.lock()
+        if lockedFd >= 0 {
+            update(&writeQueue)
+            if !pumpActive && !timerPending {
+                pumpActive = true
+                dispatchGen = portGeneration
             }
         }
+        ioLock.unlock()
+        if let gen = dispatchGen {
+            writer.async { [weak self] in self?.pumpWrites(generation: gen) }
+        }
+    }
+
+    /// Écrit en dehors du fil appelant : le tap d'événements doit répondre vite, sinon macOS le désactive.
+    /// Replie tout mouvement en attente devant cette commande dans une file FIFO unique pour garantir
+    /// l'ordre exact des clics, touches et relâchements.
+    func write(_ text: String) {
+        var dispatchGen: UInt64?
+        ioLock.lock()
+        if lockedFd >= 0 {
+            writeQueue.enqueueCommand(text, nowNs: DispatchTime.now().uptimeNanoseconds)
+            timerPending = false
+            timerGeneration &+= 1
+            if !pumpActive {
+                pumpActive = true
+                dispatchGen = portGeneration
+            }
+        }
+        ioLock.unlock()
+        if let gen = dispatchGen {
+            writer.async { [weak self] in self?.pumpWrites(generation: gen) }
+        }
+    }
+
+    private func pumpWrites(generation: UInt64) {
+        while true {
+            let step: SerialWriteStep
+            let handle: Int32
+            var armTimerDelayNs: UInt64?
+            var armTimerGen: UInt64 = 0
+
+            ioLock.lock()
+            guard lockedFd >= 0, portGeneration == generation else {
+                // Ne jamais toucher à `pumpActive` si la génération a changé : il appartient à la nouvelle session.
+                ioLock.unlock()
+                return
+            }
+            handle = lockedFd
+            step = writeQueue.nextStep(nowNs: DispatchTime.now().uptimeNanoseconds)
+            switch step {
+            case .write:
+                ioLock.unlock()
+            case .wait(let delayNs):
+                pumpActive = false
+                timerPending = true
+                timerGeneration &+= 1
+                armTimerGen = timerGeneration
+                armTimerDelayNs = delayNs
+                ioLock.unlock()
+            case .idle:
+                pumpActive = false
+                ioLock.unlock()
+                return
+            }
+
+            if let delayNs = armTimerDelayNs {
+                writer.asyncAfter(deadline: .now() + .nanoseconds(Int(delayNs))) { [weak self] in
+                    self?.timerFired(generation: generation, timerGen: armTimerGen)
+                }
+                return
+            }
+
+            if case .write(let text) = step {
+                if !writeSynchronously(Array(text.utf8), to: handle, generation: generation) {
+                    ioLock.lock()
+                    if portGeneration == generation { pumpActive = false }
+                    ioLock.unlock()
+                    return
+                }
+            }
+        }
+    }
+
+    private func timerFired(generation: UInt64, timerGen: UInt64) {
+        ioLock.lock()
+        guard lockedFd >= 0, portGeneration == generation, timerGeneration == timerGen, !pumpActive else {
+            ioLock.unlock()
+            return
+        }
+        timerPending = false
+        pumpActive = true
+        ioLock.unlock()
+        pumpWrites(generation: generation)
+    }
+
+    private func writeSynchronously(_ bytes: [UInt8], to handle: Int32, generation: UInt64) -> Bool {
+        var offset = 0
+        var eagainRetries = 0
+        while offset < bytes.count {
+            // Vérifie avant chaque appel que le descripteur appartient encore à cette génération.
+            ioLock.lock()
+            let valid = (lockedFd == handle && portGeneration == generation)
+            ioLock.unlock()
+            guard valid else { return false }
+
+            let n = bytes[offset...].withUnsafeBufferPointer { Darwin.write(handle, $0.baseAddress, $0.count) }
+            if n < 0 {
+                if errno == EAGAIN {
+                    eagainRetries += 1
+                    // 1000 × 500 µs ≈ 500 ms : au-delà, le lien USB est vraiment coincé ; on ferme pour
+                    // relancer proprement plutôt que de laisser tomber silencieusement un clic ou `R`.
+                    if eagainRetries > 1000 {
+                        DispatchQueue.main.async { self.closeIfGeneration(generation) }
+                        return false
+                    }
+                    usleep(500)
+                    continue
+                }
+                DispatchQueue.main.async { self.closeIfGeneration(generation) }
+                return false
+            }
+            eagainRetries = 0
+            offset += n
+        }
+        return true
     }
 }

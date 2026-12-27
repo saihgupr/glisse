@@ -65,7 +65,7 @@ make upload                 # BOARD=classic by default; BOARD=s3 or BOARD=c3 for
 The port is detected (`/dev/cu.usbserial*`, `usbmodem*`…); pass `PORT=/dev/cu.xxx` if you have several.
 With two dongles, give each its own Bluetooth name so you can tell them apart when pairing:
 `make upload NAME="Glisse iPad"` (the default is `Glisse`).
-`make monitor` opens the serial monitor: type `?` to get `glisse 0.4.0 paired 0 connected 0 interval 15 bonds 0 addr aa:bb:cc:dd:ee:ff adv 1 reason 0`.
+`make monitor` opens the serial monitor: type `?` to get `glisse 0.6.1 paired 0 connected 0 interval 15 bonds 0 addr aa:bb:cc:dd:ee:ff adv 1 reason 0 restarts 0 up 0 reset poweron drops 0 dropup 0 advfail 0`.
 
 > On an Apple Silicon Mac without Rosetta, the `ctags` tool Arduino ships is x86-only. `brew install ctags`, then
 > replace `~/Library/Arduino15/packages/builtin/tools/ctags/5.8-arduino11/ctags` with a symlink to
@@ -111,7 +111,7 @@ hoc otherwise (macOS then forgets the permission after each rebuild).
 - **Come back**: push the pointer against the Mac side of the device, or press the shortcut (**⌃⌥⌘P** by default)
   from anywhere. The shortcut also sends the cursor over from wherever it is, and brings it back to the same spot.
 - **Lose the dongle or the phone**: the Mac takes the mouse back on its own.
-- **The dongle goes quiet** (Mac slept, USB wedged, board stuck): Glisse notices the silence within seconds, reopens the serial port and, if that is not enough, restarts the board itself. No unplugging. A dongle that stops being seen by the phone also restarts its Bluetooth advertising on its own.
+- **The dongle goes quiet** (Mac slept, USB wedged, board stuck): Glisse notices the silence within seconds, reopens the serial port and, if that is not enough, restarts the board itself. No unplugging. A dongle that stops being seen by the phone keeps advertising at 20–30 ms until it is back, and the Settings status line shows why the last link dropped and whether the board restarted on its own (watchdog, crash, brownout). If the phone itself stopped reconnecting (iOS blacklists a device after a Bluetooth disconnect), set a **Reconnect command** for that side and use **Reconnect the device**.
 
 If another Mac or an iPad is linked with Universal Control, it claims a screen edge too, and wins: macOS handles
 it before Glisse sees anything. In System Settings › Displays, put that device on the side opposite the dongle,
@@ -131,7 +131,7 @@ Menu › **Settings…** (⌘,). Every change applies immediately.
 | Setting | What it does |
 | --- | --- |
 | **Shortcut** | Click the button, press the combination you want. It needs ⌃, ⌥ or ⌘ (or a function key); Esc cancels. |
-| **Left / Right device** | One section per screen edge: the dongle's status, its **Serial port**, **Device** (iPhone or iPad), and the pointer's **Screen width** and **Screen height** in mouse units. Leave the serial port empty to pick a free USB serial port; each dongle is remembered by its USB serial number, so it is found again if macOS renames the device. Changing the device sets the starting screen size. |
+| **Left / Right device** | One section per screen edge: the dongle's status (with the last drop's Bluetooth reason and the board's restart cause when it is not connected), its **Serial port**, **Device** (iPhone or iPad), and the pointer's **Screen width** and **Screen height** in mouse units. Leave the serial port empty to pick a free USB serial port; each dongle is remembered by its USB serial number, so it is found again if macOS renames the device. Changing the device sets the starting screen size. |
 | **Edge resistance** | How hard to push against the edge before crossing, so you don't fall onto the iPhone by accident. Crossing only counts in the middle third of the left/right edge; the shortcut still switches from anywhere. |
 | **Blocked apps** | Apps the cursor never leaves from, so a game can't drop you on the iPhone with a big mouse swing: **Add an app…**, pick it, remove it with the trash button. The shortcut still switches by hand. |
 | **Speed** | Mouse units sent to the device per point moved on the Mac. |
@@ -139,6 +139,8 @@ Menu › **Settings…** (⌘,). Every change applies immediately.
 | **Invert scroll** | For the wheel direction you expect on the phone. |
 | **Return resistance** | How far to push against the Mac side of the device before coming back. Absorbs the gap between the estimated pointer and the real one. |
 | **Language** | Follows the Mac by default; French and English can be forced here. Relaunch to apply. |
+| **Reconnect command** | In each device section: an optional shell command run while that side stays disconnected (with its own backoff), for example to ask the phone to reconnect over Bluetooth. |
+| **Reconnect** | In each device section, and in the menu's dongle submenu: restarts the dongle's advertising and runs that side's reconnect command right away, without restarting the board. |
 | **Restart the dongle** | In each device section: pulses that board's reset line through its serial port. Handy when the device forgot Glisse and the dongle still thinks it is connected. Pairing is kept. |
 | **Forget the pairing** | In each device section: clears that dongle's Bluetooth bonds, after a confirmation. Then forget Glisse on the device and pair again. |
 
@@ -155,9 +157,12 @@ The interface follows the Mac's language: French or English. Force one in Settin
 - The cursor is hidden with SkyLight's private `SetsCursorInBackground` property (the one Synergy and Barrier
   use), and an invisible panel sits under the parked cursor as a last net for stray clicks.
 - The firmware is written straight on **NimBLE**: a composite HID report map (report 1 mouse with five buttons,
-  X/Y, wheel and AC pan; report 2 a standard six-key keyboard), Just Works bonding, a requested connection interval
-  of 11.25–15 ms, and **one mouse report per negotiated interval**, with deltas accumulated and the remainder carried
-  over, instead of one notification per event.
+  X/Y, wheel and AC pan; report 2 a standard six-key keyboard), Just Works bonding, and **one mouse report per
+  negotiated interval**, with deltas accumulated and the remainder carried over, instead of one notification per
+  event. It asks iOS for 15–30 ms connection parameters, inside Apple's Accessory Design Guidelines (interval
+  min ≥ 15 ms, min + 15 ms ≤ max, max × (latency + 1) ≤ 2 s, supervision timeout ≥ 2 s) — the firmware asserts
+  them at compile time, because a value outside those bounds makes iOS drop the link right after encryption
+  (reason 531).
 - The Mac talks to the dongle over USB serial at 115200 with a text protocol you can type in a serial monitor:
   `M dx dy` move, `S dz dh` scroll, `B mask` buttons, `K mods k1…k6` keyboard, `R` release all, `?` status, `!` forget
   bonds.
@@ -233,11 +238,13 @@ ne passe par le réseau.
   Bluetooth à un second dongle), appairer l'appareil dans Réglages › Accessibilité › Toucher › AssistiveTouch ›
   Appareils › Appareils Bluetooth, mettre la vitesse du pointeur au minimum, puis `cd mac && ./scripts/install.sh`.
   macOS demande l'accès Accessibilité.
-- **Réglages** (⌘,) : une section par bord (gauche et droite), chacune avec l'état de son dongle, son port série,
-  l'appareil posé de ce côté (iPhone ou iPad) et la taille de son écran ; puis raccourci (clique, appuie la
-  combinaison), résistance au bord (dans le tiers central seulement), apps bloquées (le bord n'y mène nulle part),
-  vitesse, linéarité (compense l'accélération d'iOS), molette inversée, bouton arrière, résistance au retour,
-  langue (français ou anglais), redémarrer le dongle et oublier l'appairage (avec confirmation), pour chaque côté.
+- **Réglages** (⌘,) : une section par bord (gauche et droite), chacune avec l'état de son dongle (et, s'il n'est pas
+  relié, la raison de la dernière coupure et la cause du redémarrage de la carte), son port série, l'appareil posé de
+  ce côté (iPhone ou iPad) et la taille de son écran, une commande de reconnexion facultative ; puis raccourci (clique,
+  appuie la combinaison), résistance au bord (dans le tiers central seulement), apps bloquées (le bord n'y mène nulle
+  part), vitesse, linéarité (compense l'accélération d'iOS), molette inversée, bouton arrière, résistance au retour,
+  langue (français ou anglais), reconnecter l'appareil, redémarrer le dongle et oublier l'appairage (avec
+  confirmation), pour chaque côté.
 - **Universal Control** : si un autre Mac ou un iPad prend un bord, range-le du côté opposé dans Réglages Système
   › Écrans, et décoche la reconnexion automatique.
 - **Limite** : iOS ne dit pas où est son curseur ; le retour par le bord est une estimation recalée à chaque

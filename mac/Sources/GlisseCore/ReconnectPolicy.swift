@@ -172,6 +172,19 @@ public struct ReconnectPolicy: Sendable {
         }
     }
 
+    /// Reconnect asked for by hand (menu or Settings): restart a full cycle from now, with the soft
+    /// advertising restart and the reconnect command already spent so they are not repeated at once.
+    /// The board-reset backoff already consumed is kept.
+    public mutating func noteManualReconnect(at now: Date) {
+        disconnectedSince = now
+        advertisingStuckSince = nil
+        unencryptedSince = nil
+        lastAdvRestart = now
+        advRestartCount = 1
+        lastCommandAttempt = now
+        commandCount = 1
+    }
+
     private func cooldownElapsed(since last: Date?, schedule: [TimeInterval], attempt: Int, now: Date) -> Bool {
         guard let last else { return true }
         guard !schedule.isEmpty else { return true }

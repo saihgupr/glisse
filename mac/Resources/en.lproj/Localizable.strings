@@ -98,3 +98,22 @@
 "Le changement s'applique au prochain lancement." = "The change applies the next time Glisse starts.";
 "Relancer Glisse" = "Relaunch Glisse";
 "Quitte Glisse et le rouvre tout de suite pour appliquer la langue." = "Quits Glisse and opens it again right away to apply the language.";
+
+/* Reconnexion et diagnostic */
+"Reconnecter l'appareil" = "Reconnect the device";
+"Reconnecter" = "Reconnect";
+"Reconnecter maintenant" = "Reconnect now";
+"Commande de reconnexion" = "Reconnect command";
+"facultative" = "optional";
+"Commande shell lancée quand l'appareil ne se reconnecte pas, par exemple pour lui demander de se connecter en Bluetooth. Vide : rien." = "Shell command run when the device does not reconnect, for example to ask it to connect over Bluetooth. Empty: nothing.";
+"Relance l'annonce du dongle et exécute la commande de reconnexion, sans redémarrer la carte." = "Restarts the dongle's advertising and runs the reconnect command, without restarting the board.";
+"Dernière coupure : %1$@" = "Last drop: %1$@";
+"carte redémarrée : %1$@" = "board restarted: %1$@";
+"coupures : %1$d" = "drops: %1$d";
+"redémarrage demandé" = "requested restart";
+"mise sous tension" = "power on";
+"plantage" = "crash";
+"chien de garde" = "watchdog";
+"chute de tension" = "brownout";
+"veille profonde" = "deep sleep";
+"broche de reset" = "reset pin";

@@ -75,4 +75,23 @@ struct WireTests {
         #expect(Wire.parse("paired 0") == .paired(false))
         #expect(Wire.parse("bonds cleared") == nil)
     }
+
+    @Test func parsesDiagnosticFields() {
+        let v6 = "glisse 0.6.2 paired 0 connected 0 interval 15 bonds 1 addr ac:a2:6a:66:f2:ce adv 1 reason 520 restarts 3 up 3600 reset task_wdt drops 4 dropup 42 advfail 2 rssi -58 nfail 7"
+        #expect(Wire.address(in: v6) == "ac:a2:6a:66:f2:ce")
+        #expect(Wire.resetReason(in: v6) == "task_wdt")
+        #expect(Wire.drops(in: v6) == 4)
+        #expect(Wire.dropUptime(in: v6) == 42)
+        #expect(Wire.advStartFailures(in: v6) == 2)
+        #expect(Wire.rssi(in: v6) == -58)
+        #expect(Wire.notifyFailures(in: v6) == 7)
+        // L'ancienne ligne n'a pas ces champs : rien plutôt qu'une valeur inventée.
+        let v5 = "glisse 0.5.0 paired 1 connected 1 interval 11 bonds 1 adv 0 reason 0 restarts 1 up 10"
+        #expect(Wire.resetReason(in: v5) == nil)
+        #expect(Wire.drops(in: v5) == nil)
+        #expect(Wire.dropUptime(in: v5) == nil)
+        #expect(Wire.advStartFailures(in: v5) == nil)
+        #expect(Wire.rssi(in: v5) == nil)
+        #expect(Wire.notifyFailures(in: v5) == nil)
+    }
 }

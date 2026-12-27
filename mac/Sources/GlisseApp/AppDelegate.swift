@@ -173,6 +173,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             let submenu = NSMenu(title: title)
             let open = controller.serial(for: slot).isOpen
+            let reconnect = NSMenuItem(title: NSLocalizedString("Reconnecter l'appareil", comment: ""), action: #selector(reconnectNow(_:)), keyEquivalent: "")
+            reconnect.target = self
+            reconnect.representedObject = slot.rawValue
+            reconnect.isEnabled = open
+            submenu.addItem(reconnect)
             let reset = NSMenuItem(title: NSLocalizedString("Redémarrer le dongle", comment: ""), action: #selector(resetDongle(_:)), keyEquivalent: "")
             reset.target = self
             reset.representedObject = slot.rawValue
@@ -198,7 +203,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func openSettings() {
         settingsWindow.show(SettingsActions(
             status: { [weak self] slot in self?.controller.statusText(for: slot) ?? "" },
+            diagnostic: { [weak self] slot in self?.controller.diagnosticText(for: slot) },
             apply: { [weak self] in self?.controller.applyPreferences(); self?.refresh() },
+            reconnectNow: { [weak self] slot in self?.controller.reconnectNow(for: slot) },
             forgetPairing: { [weak self] slot in self?.confirmForgetPairing(for: slot) },
             resetDongle: { [weak self] slot in self?.controller.resetDongle(for: slot) },
             setHotKeyEnabled: { [weak self] on in self?.controller.hotKeyEnabled = on }))
@@ -208,6 +215,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func edge(from sender: NSMenuItem) -> Edge? {
         guard let raw = sender.representedObject as? String else { return nil }
         return Edge(rawValue: raw)
+    }
+
+    @objc private func reconnectNow(_ sender: NSMenuItem) {
+        guard let slot = edge(from: sender) else { return }
+        controller.reconnectNow(for: slot)
     }
 
     @objc private func resetDongle(_ sender: NSMenuItem) {

@@ -76,6 +76,34 @@ public enum Wire {
         value(named: "up", in: line).flatMap(Int.init)
     }
 
+    public static func address(in line: String) -> String? {
+        value(named: "addr", in: line)
+    }
+
+    public static func resetReason(in line: String) -> String? {
+        value(named: "reset", in: line)
+    }
+
+    public static func drops(in line: String) -> Int? {
+        value(named: "drops", in: line).flatMap(Int.init)
+    }
+
+    public static func dropUptime(in line: String) -> Int? {
+        value(named: "dropup", in: line).flatMap(Int.init)
+    }
+
+    public static func advStartFailures(in line: String) -> Int? {
+        value(named: "advfail", in: line).flatMap(Int.init)
+    }
+
+    public static func rssi(in line: String) -> Int? {
+        value(named: "rssi", in: line).flatMap(Int.init)
+    }
+
+    public static func notifyFailures(in line: String) -> Int? {
+        value(named: "nfail", in: line).flatMap(Int.init)
+    }
+
     private static func value(named key: String, in line: String) -> String? {
         let words = line.split(separator: " ").map(String.init)
         guard let i = words.firstIndex(of: key), i + 1 < words.count else { return nil }

@@ -172,4 +172,43 @@ struct ReconnectPolicyTests {
             supportsAdvRestart: true, at: t0.addingTimeInterval(241)
         ) == .resetBoard)
     }
+
+    @Test func manualReconnectStartsAFreshCycle() {
+        var policy = ReconnectPolicy()
+        // Éligible à une relance d'annonce, à une commande et à un reset de carte.
+        #expect(policy.evaluate(
+            connected: false, paired: false, advertising: true,
+            userActive: true, hasCommand: true, commandInFlight: false,
+            supportsAdvRestart: true, at: t0
+        ) == .none)
+        #expect(policy.evaluate(
+            connected: false, paired: false, advertising: true,
+            userActive: true, hasCommand: true, commandInFlight: false,
+            supportsAdvRestart: true, at: t0.addingTimeInterval(200)
+        ) == .resetBoard)
+        // Reconnect demandé à la main : rien de plus pendant les délais, puis le cycle reprend.
+        let manual = t0.addingTimeInterval(210)
+        policy.noteManualReconnect(at: manual)
+        #expect(policy.evaluate(
+            connected: false, paired: false, advertising: true,
+            userActive: true, hasCommand: true, commandInFlight: false,
+            supportsAdvRestart: true, at: manual.addingTimeInterval(20)
+        ) == .none)
+        #expect(policy.evaluate(
+            connected: false, paired: false, advertising: true,
+            userActive: true, hasCommand: true, commandInFlight: false,
+            supportsAdvRestart: true, at: manual.addingTimeInterval(60)
+        ) == .runCommand)
+        #expect(policy.evaluate(
+            connected: false, paired: false, advertising: true,
+            userActive: true, hasCommand: true, commandInFlight: false,
+            supportsAdvRestart: true, at: manual.addingTimeInterval(70)
+        ) == .restartAdvertising)
+        // Le reset de carte reste soumis au délai déjà consommé avant la demande manuelle.
+        #expect(policy.evaluate(
+            connected: false, paired: false, advertising: true,
+            userActive: true, hasCommand: true, commandInFlight: false,
+            supportsAdvRestart: true, at: manual.addingTimeInterval(600)
+        ) == .resetBoard)
+    }
 }
